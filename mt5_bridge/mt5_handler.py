@@ -1022,8 +1022,8 @@ class MT5Handler:
             result.append({
                 "type": "BUY" if item.type == mt5.BOOK_TYPE_BUY else 
                         "SELL" if item.type == mt5.BOOK_TYPE_SELL else 
-                        "BUY_LIMIT" if item.type == mt5.BOOK_TYPE_BUY_LIMIT else
-                        "SELL_LIMIT" if item.type == mt5.BOOK_TYPE_SELL_LIMIT else "OTHER",
+                        "BUY_MARKET" if item.type == mt5.BOOK_TYPE_BUY_MARKET else
+                        "SELL_MARKET" if item.type == mt5.BOOK_TYPE_SELL_MARKET else "OTHER",
                 "price": float(item.price),
                 "volume": float(item.volume),
                 #"volume_real": float(item.volume_real)

@@ -75,6 +75,13 @@ def test_symbols_with_special_characters(symbol: str) -> None:
     assert seen == [symbol] * 7
 
 
+def test_book_with_market_orders(mt5: FakeMT5) -> None:
+    mt5.book = [SimpleNamespace(type=t, price=1.0, volume=1, volume_dbl=1.0) for t in (1, 2, 3, 4)]
+    response = api.get("/book/XAUUSD")
+    assert response.status_code == 200
+    assert [i["type"] for i in response.json()] == ["SELL", "BUY", "SELL_MARKET", "BUY_MARKET"]
+
+
 def test_symbol_errors_are_not_empty_lists(mt5: FakeMT5, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mt5, "symbols_get", lambda: None)
     assert api.get("/symbols").status_code == 500

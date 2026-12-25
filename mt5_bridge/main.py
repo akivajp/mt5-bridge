@@ -135,7 +135,7 @@ class HistoricalTick(BaseModel):
 
 class BookItem(BaseModel):
     """板情報のアイテムモデル"""
-    type: str              # BUY, SELL, BUY_LIMIT, SELL_LIMIT, OTHER
+    type: str              # BUY, SELL, BUY_MARKET, SELL_MARKET, OTHER
     price: float
     volume: float
     #volume_real: float
