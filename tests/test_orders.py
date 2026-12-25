@@ -41,3 +41,24 @@ def test_not_a_number_is_refused(mt5: FakeMT5, path: str, value: str) -> None:
     # FastAPI cannot echo NaN back in a 422, so it may be a 500 / NaN は 422 の応答に書けず 500 になることがある
     assert api.post(path, content=body, headers={"content-type": "application/json"}).status_code in (422, 500)
     assert mt5.requests == []
+
+
+@pytest.mark.parametrize("retcode", [FakeMT5.TRADE_RETCODE_DONE_PARTIAL, FakeMT5.TRADE_RETCODE_PLACED])
+def test_accepted_order_is_not_a_failure(mt5: FakeMT5, retcode: int) -> None:
+    """一部だけ約定・受付済みの注文を失敗と返すと、呼び出し側の再試行で二重の注文になる。"""
+    mt5.results = [mt5.result(retcode, volume=0.04)]
+    response = order()
+    assert response.status_code == 200
+    assert response.json()["ticket"] == 77
+    assert str(retcode) in response.json()["warning"]
+    assert len(mt5.requests) == 1
+
+
+def test_order_retries_only_filling_errors(mt5: FakeMT5) -> None:
+    mt5.results = [mt5.result(mt5.TRADE_RETCODE_INVALID_FILL), mt5.result(mt5.TRADE_RETCODE_DONE)]
+    assert order().status_code == 200
+    assert [r.get("type_filling") for r in mt5.requests] == [None, mt5.ORDER_FILLING_IOC]
+    mt5.requests.clear()
+    mt5.results = [mt5.result(10016, "Invalid stops")]
+    assert order().status_code == 500
+    assert len(mt5.requests) == 1

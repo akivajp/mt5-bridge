@@ -669,7 +669,8 @@ class MT5Handler:
             comment: Order comment.
             
         Returns:
-            Order ticket if successful, None otherwise.
+            (ticket, None) if filled, (ticket, warning) if accepted but not confirmed as
+            fully filled, (None, error) if failed.
         """
         # Anything but BUY used to become a SELL order / BUY 以外の文字列を、売り注文として扱わない
         order_type = order_type.upper()
@@ -734,6 +735,15 @@ class MT5Handler:
             if result.retcode == mt5.TRADE_RETCODE_DONE:
                 logger.info(f"Order sent successfully: {result.order} (filling={filling_label})")
                 return result.order, None
+            # Accepted, though not (yet) filled in full. Reporting a failure would invite a second order /
+            # 一部だけの約定や受付済みの注文は、もう有効になっている。失敗と返すと、再試行で二重の注文になる
+            if result.retcode in (mt5.TRADE_RETCODE_DONE_PARTIAL, mt5.TRADE_RETCODE_PLACED):
+                warning = (
+                    f"Order accepted but not confirmed as fully filled ({result.retcode} {result.comment}, "
+                    f"filled volume={result.volume} of {volume}); check the positions"
+                )
+                logger.warning("Order %s: %s", result.order, warning)
+                return result.order, warning
             last_error = f"filling={filling_label} {result.retcode} で失敗: {result.comment}"
             logger.warning("Order send failed: %s", last_error)
 

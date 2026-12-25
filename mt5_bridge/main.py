@@ -406,6 +406,9 @@ def send_order(order: OrderRequest):
     if ticket is None:
         detail = error or "Failed to send order"
         raise HTTPException(status_code=500, detail=detail)
+    if error:
+        # The order is live, so this is not an error / 注文は有効なので、エラーにはしない
+        return {"status": "ok", "ticket": ticket, "warning": error}
     return {"status": "ok", "ticket": ticket}
 
 @app.post("/close")
