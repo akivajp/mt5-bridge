@@ -165,7 +165,8 @@ def test_all_endpoints_use_the_timezone(closed: FakeMT5, monkeypatch: pytest.Mon
         assert WARNING not in response.headers
         if path.startswith("ticks"):
             assert [r["time_msc"] for r in response.json()] == [t * 1000 + 7 for t in expected]
-    assert closed.data_ranges == [(winter, summer)] * 2
+    # ticks_from has no end / ticks_from には終わりが無い
+    assert closed.data_ranges == [(winter, summer), (winter, winter), (winter, summer)]
     api.get(f"/history/deals?{query}")
     assert closed.deal_ranges == [(winter, summer)]
     closed.positions[0].time, closed.positions[0].time_msc = summer, summer * 1000
