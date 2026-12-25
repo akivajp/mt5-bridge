@@ -399,6 +399,15 @@ class MT5Handler:
             return self.server_timezone.to_server(utc_ts)
         return utc_ts + (self._server_offset_sec or 0)
 
+    def _query_time(self, utc_ts: float) -> datetime:
+        """
+        Server time to pass to MetaTrader5, never before 1970.
+
+        タイムゾーンなしの datetime は使わない。Windows では 1970 年の直後の値を変換できず、
+        「最初から」のつもりの start=0 がエラーになる。
+        """
+        return datetime.fromtimestamp(max(self._to_server_time(utc_ts), 0), tz=timezone.utc)
+
     def _apply_time_correction(self, ts: int) -> int:
         """Convert server timestamp to UTC if use_utc is True."""
         if not self.use_utc:
@@ -531,8 +540,8 @@ class MT5Handler:
         # UTC -> ServerTime の逆変換を適用する
         self._require_server_offset(symbol)
         
-        server_from = datetime.fromtimestamp(self._to_server_time(date_from.timestamp()))
-        server_to = datetime.fromtimestamp(self._to_server_time(date_to.timestamp()))
+        server_from = self._query_time(date_from.timestamp())
+        server_to = self._query_time(date_to.timestamp())
 
         rates = mt5.copy_rates_range(symbol, mt5_tf, server_from, server_to)
         
@@ -630,7 +639,7 @@ class MT5Handler:
         # UTC -> ServerTime の逆変換を適用
         self._require_server_offset(symbol)
         
-        server_from = datetime.fromtimestamp(self._to_server_time(date_from.timestamp()))
+        server_from = self._query_time(date_from.timestamp())
         
         ticks = mt5.copy_ticks_from(symbol, server_from, count, mt5_flags)
         
@@ -691,8 +700,8 @@ class MT5Handler:
         # UTC -> ServerTime の逆変換を適用
         self._require_server_offset(symbol)
         
-        server_from = datetime.fromtimestamp(self._to_server_time(date_from.timestamp()))
-        server_to = datetime.fromtimestamp(self._to_server_time(date_to.timestamp()))
+        server_from = self._query_time(date_from.timestamp())
+        server_to = self._query_time(date_to.timestamp())
         
         ticks = mt5.copy_ticks_range(symbol, server_from, server_to, mt5_flags)
         
@@ -858,8 +867,8 @@ class MT5Handler:
                 from_ts = date_from.timestamp()
             else:
                 from_ts = 0 if date_to is not None else to_ts - 86400
-            server_from = datetime.fromtimestamp(max(self._to_server_time(from_ts), 0), tz=timezone.utc)
-            server_to = datetime.fromtimestamp(max(self._to_server_time(to_ts), 0), tz=timezone.utc)
+            server_from = self._query_time(from_ts)
+            server_to = self._query_time(to_ts)
             deals = mt5.history_deals_get(server_from, server_to)
 
         if deals is None:

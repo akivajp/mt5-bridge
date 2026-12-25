@@ -115,8 +115,8 @@ class FakeMT5:
     def copy_rates_from_pos(self, *_: Any) -> list[dict[str, Any]]:
         return self._data()
 
-    def copy_ticks_from(self, *_: Any) -> list[dict[str, Any]]:
-        return self._data()
+    def copy_ticks_from(self, symbol: str, date_from: Any, *_: Any) -> list[dict[str, Any]]:
+        return self.copy_rates_range(symbol, 0, date_from, date_from)
 
     def copy_rates_range(self, _: str, __: int, date_from: Any, date_to: Any) -> list[dict[str, Any]]:
         self.data_ranges.append((int(date_from.timestamp()), int(date_to.timestamp())))

@@ -18,7 +18,6 @@ api = TestClient(main.app, raise_server_exceptions=False)
 
 H = 3600
 WARNING = "X-MT5-Bridge-Warning"
-# Not near 1970, which naive datetimes on Windows cannot convert back / 1970 年の直後は、Windows では変換できない
 PERIOD = "start=1767225600&end=1767225601"
 DATA = [
     "/rates/XAUUSD?timeframe=M1", f"/rates_range/XAUUSD?timeframe=M1&{PERIOD}", "/tick/XAUUSD",
@@ -220,3 +219,19 @@ def test_client_shows_the_warning_once(capsys: pytest.CaptureFixture[str]) -> No
         client.get_rates("X")
         assert client.last_warning is None
     assert capsys.readouterr().err.count("one hour") == 1
+
+
+@pytest.mark.parametrize("zone", [None, "+3", "-5"])
+def test_from_the_beginning(mt5: FakeMT5, zone: str | None) -> None:
+    """start=0（最初から）は、Windows でもエラーにならず、1970 年より前にもならない。"""
+    if zone:
+        main.mt5_handler.server_timezone = ServerTimezone(zone)
+    else:
+        main.mt5_handler.use_utc = False
+    end = 1767225600
+    offset = {None: 0, "+3": 3 * H, "-5": -5 * H}[zone]
+    for path in (f"/rates_range/XAUUSD?timeframe=M1&start=0&end={end}", f"/ticks_range/XAUUSD?start=0&end={end}"):
+        assert api.get(path).status_code == 200, path
+        assert mt5.data_ranges[-1] == (max(offset, 0), end + offset)
+    assert api.get("/ticks_from/XAUUSD?start=0").status_code == 200
+    assert mt5.data_ranges[-1][0] == max(offset, 0)
