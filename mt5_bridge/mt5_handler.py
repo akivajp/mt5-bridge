@@ -20,7 +20,7 @@ else:
 import pandas as pd
 from datetime import datetime, timezone
 import logging
-from typing import Optional, Dict, List, Union
+from typing import Any, Optional, Dict, List, Union
 
 
 
