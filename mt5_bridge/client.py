@@ -3,14 +3,21 @@ import httpx
 from typing import List, Dict, Optional, Any
 
 class BridgeClient:
-    def __init__(self, base_url: str = "http://localhost:8000"):
+    def __init__(self, base_url: str = "http://localhost:8000", api_key: Optional[str] = None):
+        """
+        Args:
+            base_url: サーバーの URL
+            api_key: サーバーの API キー（--api-key を付けて起動したサーバーに必要）
+        """
         self.base_url = base_url.rstrip("/")
+        # httpx に渡す引数（キーが無ければ何も足さない）
+        self.auth: Dict[str, Any] = {"headers": {"X-API-Key": api_key}} if api_key else {}
 
     def get_rates(self, symbol: str, timeframe: str = "M1", count: int = 1000) -> List[Dict[str, Any]]:
         url = f"{self.base_url}/rates/{urllib.parse.quote(symbol, safe='')}"
         params = {"timeframe": timeframe, "count": count}
         try:
-            resp = httpx.get(url, params=params, timeout=10.0)
+            resp = httpx.get(url, **self.auth, params=params, timeout=10.0)
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPError as e:
@@ -33,7 +40,7 @@ class BridgeClient:
         url = f"{self.base_url}/rates_range/{urllib.parse.quote(symbol, safe='')}"
         params = {"timeframe": timeframe, "start": start, "end": end}
         try:
-            resp = httpx.get(url, params=params, timeout=30.0)
+            resp = httpx.get(url, **self.auth, params=params, timeout=30.0)
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPError as e:
@@ -63,7 +70,7 @@ class BridgeClient:
         params = {"start": start, "count": count, "flags": flags}
         try:
             # ティックデータは量が多い可能性があるためタイムアウトを長めに設定
-            resp = httpx.get(url, params=params, timeout=60.0)
+            resp = httpx.get(url, **self.auth, params=params, timeout=60.0)
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPError as e:
@@ -93,7 +100,7 @@ class BridgeClient:
         params = {"start": start, "end": end, "flags": flags}
         try:
             # ティックデータは量が多い可能性があるためタイムアウトを長めに設定
-            resp = httpx.get(url, params=params, timeout=120.0)
+            resp = httpx.get(url, **self.auth, params=params, timeout=120.0)
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPError as e:
@@ -103,7 +110,7 @@ class BridgeClient:
     def get_tick(self, symbol: str) -> Optional[Dict[str, Any]]:
         url = f"{self.base_url}/tick/{urllib.parse.quote(symbol, safe='')}"
         try:
-            resp = httpx.get(url, timeout=5.0)
+            resp = httpx.get(url, **self.auth, timeout=5.0)
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPError as e:
@@ -114,7 +121,7 @@ class BridgeClient:
         """Get current market depth (Level 2)."""
         url = f"{self.base_url}/book/{urllib.parse.quote(symbol, safe='')}"
         try:
-            resp = httpx.get(url, timeout=5.0)
+            resp = httpx.get(url, **self.auth, timeout=5.0)
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPError as e:
@@ -124,7 +131,7 @@ class BridgeClient:
     def get_account_info(self) -> Optional[Dict[str, Any]]:
         url = f"{self.base_url}/account"
         try:
-            resp = httpx.get(url, timeout=5.0)
+            resp = httpx.get(url, **self.auth, timeout=5.0)
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPError as e:
@@ -140,7 +147,7 @@ class BridgeClient:
             params["magic"] = magic
 
         try:
-            resp = httpx.get(url, params=params, timeout=5.0)
+            resp = httpx.get(url, **self.auth, params=params, timeout=5.0)
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPError as e:
@@ -151,7 +158,7 @@ class BridgeClient:
         """Get list of all available symbols."""
         url = f"{self.base_url}/symbols"
         try:
-            resp = httpx.get(url, timeout=5.0)
+            resp = httpx.get(url, **self.auth, timeout=5.0)
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPError as e:
@@ -161,7 +168,7 @@ class BridgeClient:
     def check_health(self) -> Dict[str, Any]:
         url = f"{self.base_url}/health"
         try:
-            resp = httpx.get(url, timeout=5.0)
+            resp = httpx.get(url, **self.auth, timeout=5.0)
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPError as e:
@@ -176,7 +183,7 @@ class BridgeClient:
         """
         url = f"{self.base_url}/version"
         try:
-            resp = httpx.get(url, timeout=5.0)
+            resp = httpx.get(url, **self.auth, timeout=5.0)
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPError as e:
@@ -194,7 +201,7 @@ class BridgeClient:
             "magic": magic
         }
         try:
-            resp = httpx.post(url, json=data, timeout=10.0)
+            resp = httpx.post(url, **self.auth, json=data, timeout=10.0)
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPError as e:
@@ -204,7 +211,7 @@ class BridgeClient:
         url = f"{self.base_url}/close"
         data = {"ticket": ticket}
         try:
-            resp = httpx.post(url, json=data, timeout=10.0)
+            resp = httpx.post(url, **self.auth, json=data, timeout=10.0)
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPError as e:
@@ -220,7 +227,7 @@ class BridgeClient:
             "update_tp": tp is not None
         }
         try:
-            resp = httpx.post(url, json=data, timeout=10.0)
+            resp = httpx.post(url, **self.auth, json=data, timeout=10.0)
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPError as e:
@@ -257,7 +264,7 @@ class BridgeClient:
             params["end"] = end
 
         try:
-            resp = httpx.get(url, params=params, timeout=30.0)
+            resp = httpx.get(url, **self.auth, params=params, timeout=30.0)
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPError as e:

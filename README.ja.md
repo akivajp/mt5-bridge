@@ -11,7 +11,17 @@
 - **サーバーモード**: MetaTrader 5ターミナルがインストールされたWindows環境。
 - **クライアントモード**: 任意のOS環境。
 
-## インストール (uv)
+## インストール
+
+### PyPI から (推奨)
+
+```bash
+pip install mt5-bridge
+```
+
+インストールすると、`mt5-bridge` コマンドをそのまま実行できます。
+
+### ソースから (開発用)
 
 本プロジェクトはパッケージ管理に [uv](https://github.com/astral-sh/uv) を使用しています。
 
@@ -24,25 +34,31 @@ LinuxやmacOS環境では、Windows専用の `MetaTrader5` パッケージは自
 
 ## 使い方
 
-インストールすると `mt5-bridge` コマンドが利用可能になります。
+以下の例はソースから使う場合のものです。PyPI からインストールした場合は、先頭の `uv run` を外してください。
 
 ### 1. サーバーの起動 (Windowsのみ)
 
 MT5がインストールされているWindowsマシンで実行します:
 
 ```powershell
-# デフォルト設定 (localhost:8000) で起動
-uv run mt5-bridge server
+# このマシンのプログラムからだけ使う (クライアントも同じマシンで動かすなら、こちらを推奨)
+uv run mt5-bridge server --host 127.0.0.1
 
-# ホストやポートを指定
-uv run mt5-bridge server --host 0.0.0.0 --port 8000
+# ほかのマシンからも使う (API キーを設定)
+uv run mt5-bridge server --api-key "長くてランダムな文字列"
+
+# ポートを変える
+uv run mt5-bridge server --host 127.0.0.1 --port 8001
 ```
+
+> **警告**: `--host` を付けないと、**すべてのネットワークインターフェース** (`0.0.0.0:8000`) で待ち受けます。API キーも設定していなければ、このポートに接続できる人は誰でも、口座の情報を見たり注文を出したりできます。[セキュリティ](#セキュリティ)も読んでください。
 
 > **注意**: WSL上のディレクトリ（`\\wsl.localhost\...`）にあるソースコードをWindows側のPythonで直接実行すると、NumPyなどのライブラリ読み込み時（DLLロード）にエラーが発生する場合があります。サーバー機能を利用する際は、必ず**Windows側のローカルフォルダ**（例: `C:\Work\mt5-bridge`）にリポジトリを配置して実行してください。
 
 
 主なオプション:
 - `--mt5-path "C:\Path\To\terminal64.exe"`: MT5のパスを明示的に指定して初期化
+- `--api-key KEY`: クライアントにこのキーを要求する（既定は環境変数 `MT5_BRIDGE_API_KEY` の値）
 - `--no-utc`: サーバー時間をUTCに変換せず、そのまま返す（デフォルトはUTC変換有効）
 
 ### 2. クライアントの利用 (任意のプラットフォーム)
@@ -96,9 +112,11 @@ uv run mt5-bridge client --url http://192.168.1.10:8000 close 12345678
 uv run mt5-bridge client --url http://192.168.1.10:8000 modify 12345678 --sl 2005.0
 ```
 
+サーバーに API キーを設定した場合は、環境変数 `MT5_BRIDGE_API_KEY` を設定するか、サブコマンドの前に `--api-key` を付けます（`mt5-bridge client --api-key KEY health`）。Python からは `BridgeClient(base_url, api_key="KEY")` のように渡します。
+
 ### JSON API
 
-汎用的なHTTPクライアントやライブラリから直接APIを利用することも可能です。
+curl などの HTTP クライアントやライブラリから、API を直接呼び出すこともできます。
 
 - `GET /health`
 - `GET /version` (**v1.8.1~**)
@@ -132,6 +150,16 @@ uv run mt5-bridge client --url http://192.168.1.10:8000 modify 12345678 --sl 200
 - `bid`, `ask`, `last`, `volume`: 価格・出来高情報
 - `flags`: ティック変更フラグ
 
+## セキュリティ
+
+この API を使うと口座で取引できるので、接続できる相手を絞ってください。
+
+- クライアントも同じマシンで動かすなら、`--host 127.0.0.1` を付けてサーバーを起動します。
+- ほかのマシンから使うなら、`--api-key` か環境変数 `MT5_BRIDGE_API_KEY` で API キーを設定します。クライアントはキーを `X-API-Key` ヘッダーで送り、キーの無い要求には `401` を返します。コマンドラインは同じマシンのほかの利用者から見えることがあるので、環境変数のほうが安全です。
+- 通信は暗号化されていない HTTP なので、通信を盗み見できる相手にはキーも見えます。ポートをインターネットに公開せず、VPN や SSH のトンネルを使ってください。
+- 別のサイトの Web ページから送られた注文（`Origin` が別のサイトの要求）は、キーの有無にかかわらず `403` で拒否します。プログラムからの要求には `Origin` が付かないので、影響はありません。
+- API キーを設定すると、ブラウザから `/docs` の対話的なドキュメントを開けなくなります。
+
 ## 構成
 - `mt5_bridge/main.py`: CLIエントリポイントおよびFastAPIサーバー定義。
 - `mt5_bridge/mt5_handler.py`: MetaTrader5パッケージのラッパー（条件付きインポートにより非Windows環境でもエラーになりません）。
@@ -141,6 +169,8 @@ uv run mt5-bridge client --url http://192.168.1.10:8000 modify 12345678 --sl 200
 - 目的: MT5 Bridge APIをCopilot CLI (MCP) として公開します。
 - 実行方法:
   - `python mt5_bridge/mcp_server.py --api-base http://localhost:8000`
+- サーバーに API キーを設定した場合は、MCP サーバーにも環境変数 `MT5_BRIDGE_API_KEY` を設定します。
+- `--http` を付けると、すべてのネットワークインターフェース (`0.0.0.0:8001`) で待ち受けます。MCP サーバー自体には認証が無いので、`--host 127.0.0.1` を付けてください。
 
 ## サポート・寄付
 - <a href="https://github.com/sponsors/akivajp" style="vertical-align: middle;"><img src="https://github.githubassets.com/assets/GitHub-Mark-ea2971cee799.png" alt="GitHub Sponsors" height="32" /></a> GitHub Sponsors: [https://github.com/sponsors/akivajp](https://github.com/sponsors/akivajp)

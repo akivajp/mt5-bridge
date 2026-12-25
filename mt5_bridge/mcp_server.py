@@ -5,12 +5,15 @@ MCP server bridging Copilot CLI to MT5 Bridge.
 from __future__ import annotations
 
 import os
+import sys
 from typing import Any, Dict, List, Optional, Literal
 
 import httpx
 from fastmcp import FastMCP
 
 BASE_URL = os.getenv("MT5_BRIDGE_BASE_URL", "http://localhost:8000")
+# API key of the bridge, if it requires one / ブリッジの API キー（必要な場合）
+API_KEY = os.getenv("MT5_BRIDGE_API_KEY")
 
 mcp = FastMCP(
     "mt5-bridge",
@@ -31,7 +34,8 @@ def _request(
 ) -> Any:
     # Single HTTP request wrapper with consistent error reporting / 一貫したエラーハンドリング付きのHTTPラッパー
     try:
-        with httpx.Client(base_url=BASE_URL, timeout=10.0) as client:
+        headers = {"X-API-Key": API_KEY} if API_KEY else {}
+        with httpx.Client(base_url=BASE_URL, headers=headers, timeout=10.0) as client:
             response = client.request(method, path, json=json, params=params)
             response.raise_for_status()
             if response.headers.get("content-type", "").startswith("application/json"):
@@ -145,6 +149,14 @@ if __name__ == "__main__":
     BASE_URL = args.api_base
 
     if args.http:
+        # The tools can trade, and MCP over HTTP has no authentication here /
+        # 注文もできるツールなので、認証なしで外から届く状態なら知らせる
+        if args.host not in ("127.0.0.1", "::1", "localhost"):
+            print(
+                f"WARNING: Anyone who can reach port {args.port} can trade through this MCP server. "
+                "Use --host 127.0.0.1 unless you trust the whole network.",
+                file=sys.stderr,
+            )
         mcp.run(host=args.host, port=args.port, transport="http")
     else:
         mcp.run(transport="stdio")

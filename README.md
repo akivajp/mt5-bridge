@@ -43,18 +43,24 @@ The package installs a CLI command `mt5-bridge`.
 On your Windows machine with MT5:
 
 ```powershell
-# Default (localhost:8000)
-uv run mt5-bridge server
+# Only for programs on this machine (recommended if the client runs here too)
+uv run mt5-bridge server --host 127.0.0.1
 
-# Custom host/port
-uv run mt5-bridge server --host 0.0.0.0 --port 8000
+# For other machines as well, with a key
+uv run mt5-bridge server --api-key "a-long-random-string"
+
+# Another port
+uv run mt5-bridge server --host 127.0.0.1 --port 8001
 ```
+
+> **Warning**: Without `--host`, the server listens on **all network interfaces** (`0.0.0.0:8000`). Without an API key, anyone who can reach that port can read your account and place orders. See [Security](#security).
 
 > **Note**: If you are using WSL, please checkout this repository on the **Windows file system** (e.g., `C:\Work\mt5-bridge`) and run the command from PowerShell/Command Prompt. Running Windows Python directly against a directory inside WSL (UNC path like `\\wsl.localhost\Ubuntu\...`) often causes `DLL load failed` errors with libraries like NumPy.
 
 
 Additional options:
 - `--mt5-path "C:\Path\To\terminal64.exe"`: proper initialization
+- `--api-key KEY`: Require this key from every client (default: the `MT5_BRIDGE_API_KEY` environment variable)
 - `--no-utc`: Disable Server Time -> UTC conversion
 
 ### 2. Use the Client (Any Platform)
@@ -67,6 +73,9 @@ uv run mt5-bridge client --url http://192.168.1.10:8000 health
 
 # Get server version
 uv run mt5-bridge client --url http://192.168.1.10:8000 version
+
+# List available symbols
+uv run mt5-bridge client --url http://192.168.1.10:8000 symbols
 
 # Get historical rates (M1, last 1000 bars) for XAUUSD
 uv run mt5-bridge client --url http://192.168.1.10:8000 rates XAUUSD
@@ -105,12 +114,15 @@ uv run mt5-bridge client --url http://192.168.1.10:8000 close 12345678
 uv run mt5-bridge client --url http://192.168.1.10:8000 modify 12345678 --sl 2005.0
 ```
 
+If the server requires a key, set `MT5_BRIDGE_API_KEY`, or pass `--api-key` before the subcommand (`mt5-bridge client --api-key KEY health`). In Python, use `BridgeClient(base_url, api_key="KEY")`.
+
 ### JSON API
 
 You can also access the API directly via generic HTTP clients (curl, Postman, specific libraries).
 
 - `GET /health`
 - `GET /version` (**v1.8.1+**)
+- `GET /symbols` (**v1.7.2+**)
 - `GET /rates/{symbol}?timeframe=M1&count=1000`
 - `GET /rates_range/{symbol}?timeframe=M1&start=2026-01-01&end=2026-01-15`
 - `GET /tick/{symbol}`
@@ -140,6 +152,16 @@ The response includes:
 - `bid`, `ask`, `last`, `volume`: Price and volume information
 - `flags`: Tick change flags
 
+## Security
+
+The API can trade with your account, so limit who can reach it.
+
+- If the client runs on the same machine, start the server with `--host 127.0.0.1`.
+- If other machines need it, set an API key with `--api-key` or `MT5_BRIDGE_API_KEY`. Clients send it in the `X-API-Key` header; requests without it get `401`. Prefer the environment variable: other users of the machine may see command lines.
+- The connection is plain HTTP, so the key does not protect you from someone who can read the traffic. Do not expose the port to the internet. Use a VPN or an SSH tunnel instead.
+- Orders sent by web pages of other sites (requests whose `Origin` is another site) are refused with `403`, with or without a key. Programs do not send `Origin` and are not affected.
+- With an API key, the interactive documentation at `/docs` is not available from a browser.
+
 ## Architecture
 - `mt5_bridge/main.py`: CLI entry point and FastAPI server definition.
 - `mt5_bridge/mt5_handler.py`: Wrapper for MetaTrader5 package (guarded imports).
@@ -149,6 +171,8 @@ The response includes:
 - Purpose: expose the MT5 Bridge API to Copilot CLI (MCP).
 - Run MCP server:
   - `python mt5_bridge/mcp_server.py --api-base http://localhost:8000`
+- If the bridge requires an API key, set `MT5_BRIDGE_API_KEY` for the MCP server as well.
+- With `--http`, the MCP server listens on all network interfaces (`0.0.0.0:8001`) and has no authentication of its own, so add `--host 127.0.0.1`.
 
 ## License
 MIT License.

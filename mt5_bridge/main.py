@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from typing import List, Optional
 import uvicorn
 import asyncio
 import argparse
+import ipaddress
 import os
+import secrets
 import sys
 import json
+import urllib.parse
 from datetime import datetime, timezone
 import pandas as pd
 from importlib.metadata import version, PackageNotFoundError
@@ -24,6 +28,49 @@ except ImportError:
 
 app = FastAPI(title="MT5 Bridge API")
 mt5_handler = MT5Handler()
+
+# 要求に必要な API キー（None なら不要）。main() が --api-key か環境変数から設定する
+api_key: Optional[str] = None
+
+def is_loopback(host: str) -> bool:
+    """Whether only this machine can reach a server that listens on `host`."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+def is_foreign_origin(origin: str, host: str) -> bool:
+    """Whether a browser sent the request from a page of another site.
+
+    Other pages must not trade through a bridge their visitor can reach. A public
+    domain name is foreign even if it matches `Host`: its owner can point it at the
+    visitor's own network (DNS rebinding).
+    """
+    page = urllib.parse.urlsplit(origin)
+    if page.netloc.lower() != host.lower():
+        return True
+    name = page.hostname or ""
+    try:
+        ipaddress.ip_address(name)
+        return False
+    except ValueError:
+        return "." in name
+
+@app.middleware("http")
+async def check_access(request: Request, call_next):
+    """Refuse requests without the API key, and trades requested by other websites."""
+    if api_key is not None:
+        given = request.headers.get("x-api-key", "")
+        if not secrets.compare_digest(given.encode(), api_key.encode()):
+            return JSONResponse({"detail": "Missing or wrong API key (X-API-Key header)"}, status_code=401)
+    # プログラムからの要求には Origin が付かない。ブラウザは GET・HEAD 以外に必ず付ける
+    origin = request.headers.get("origin")
+    if origin is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
+        if is_foreign_origin(origin, request.headers.get("host", "")):
+            return JSONResponse({"detail": "Requests from other websites are not allowed"}, status_code=403)
+    return await call_next(request)
 
 def parse_datetime(val: str) -> int:
     """Parse a string as a unix timestamp or a datetime string."""
@@ -405,11 +452,21 @@ def main():
     server_parser.add_argument("--mt5-login", type=int, default=None, help="MT5 Login ID")
     server_parser.add_argument("--mt5-password", default=None, help="MT5 Password")
     server_parser.add_argument("--mt5-server", default=None, help="MT5 Server Name")
+    server_parser.add_argument(
+        "--api-key",
+        default=os.getenv("MT5_BRIDGE_API_KEY"),
+        help="Require this key in the X-API-Key header (default: env MT5_BRIDGE_API_KEY; no key if unset)",
+    )
     server_parser.add_argument("--no-utc", action="store_true", help="Disable UTC conversion")
 
     # Client command
     client_parser = subparsers.add_parser("client", help="Run MT5 Bridge Client")
     client_parser.add_argument("--url", default="http://localhost:8000", help="Server URL")
+    client_parser.add_argument(
+        "--api-key",
+        default=os.getenv("MT5_BRIDGE_API_KEY"),
+        help="API key of the server (default: env MT5_BRIDGE_API_KEY)",
+    )
     
     client_subs = client_parser.add_subparsers(dest="client_command", help="Client command", required=True)
     
@@ -511,11 +568,22 @@ def main():
         else:
             print("UTC conversion disabled (Raw Server Time)")
 
+        # 空文字列は「キーなし」とみなす（空のキーで守られていると誤解させない）
+        global api_key
+        api_key = args.api_key or None
+        if api_key is None and not is_loopback(args.host):
+            print(
+                f"WARNING: Listening on {args.host} without an API key. Anyone who can reach port "
+                f"{args.port} can read the account and trade with it. Use --host 127.0.0.1, or set "
+                "--api-key (or MT5_BRIDGE_API_KEY).",
+                file=sys.stderr,
+            )
+
         # Run Server
         uvicorn.run(app, host=args.host, port=args.port)
 
     elif args.command == "client":
-        client = BridgeClient(base_url=args.url)
+        client = BridgeClient(base_url=args.url, api_key=args.api_key)
         if args.client_command == "health":
             print(json.dumps(client.check_health(), indent=2))
         elif args.client_command == "version":
