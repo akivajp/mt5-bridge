@@ -51,6 +51,11 @@ class FakeMT5:
         self.offset = 3 * 3600
         # Server time of the latest tick; None means "now" / 最新ティックの時刻（None なら現在）
         self.tick_time: Optional[int] = None
+        # Quotes so far; each one is a second newer than the last / 配信したティックの数（1つごとに1秒新しくする）
+        self.quotes = 0
+        # Bars and ticks, with their server times / 足とティックのサーバー時刻
+        self.data_times: list[int] = []
+        self.data_ranges: list[tuple[int, int]] = []
         self.deal_ranges: list[tuple[int, int]] = []
         self.book: list[Any] = []
 
@@ -86,7 +91,8 @@ class FakeMT5:
         return (SimpleNamespace(name="XAUUSD"),)
 
     def symbol_info_tick(self, _: str) -> SimpleNamespace:
-        now = int(time.time()) + self.offset if self.tick_time is None else self.tick_time
+        self.quotes += 1
+        now = int(time.time()) + self.offset + self.quotes if self.tick_time is None else self.tick_time
         return SimpleNamespace(time=now, time_msc=now * 1000, bid=1.0, ask=2.0, last=0.0, volume=0)
 
     def positions_get(self, ticket: Optional[int] = None) -> Optional[tuple[Any, ...]]:
@@ -101,6 +107,23 @@ class FakeMT5:
     def history_deals_get(self, date_from: Any, date_to: Any) -> tuple[Any, ...]:
         self.deal_ranges.append((int(date_from.timestamp()), int(date_to.timestamp())))
         return ()
+
+    def _data(self) -> list[dict[str, Any]]:
+        names = ("open", "high", "low", "close", "tick_volume", "spread", "real_volume", "bid", "ask", "last", "volume", "flags")
+        return [{"time": t, "time_msc": t * 1000 + 7, **dict.fromkeys(names, 1)} for t in self.data_times]
+
+    def copy_rates_from_pos(self, *_: Any) -> list[dict[str, Any]]:
+        return self._data()
+
+    def copy_ticks_from(self, symbol: str, date_from: Any, *_: Any) -> list[dict[str, Any]]:
+        return self.copy_rates_range(symbol, 0, date_from, date_from)
+
+    def copy_rates_range(self, _: str, __: int, date_from: Any, date_to: Any) -> list[dict[str, Any]]:
+        self.data_ranges.append((int(date_from.timestamp()), int(date_to.timestamp())))
+        return self._data()
+
+    def copy_ticks_range(self, symbol: str, date_from: Any, date_to: Any, _: int) -> list[dict[str, Any]]:
+        return self.copy_rates_range(symbol, 0, date_from, date_to)
 
     def market_book_add(self, _: str) -> bool:
         return True

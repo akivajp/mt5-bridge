@@ -63,6 +63,7 @@ Additional options:
 - `--api-key KEY`: Require this key from every client (default: the `MT5_BRIDGE_API_KEY` environment variable)
 - `--mt5-login ID --mt5-password PASSWORD --mt5-server NAME`: Log in to this account (all three are needed; otherwise the terminal's current account is used)
 - `--no-utc`: Disable Server Time -> UTC conversion
+- `--server-timezone ZONE`: Time zone of the trade server, for exact UTC times. See [Server time](#server-time)
 
 ### 2. Use the Client (Any Platform)
 
@@ -141,12 +142,31 @@ You can also access the API directly via generic HTTP clients (curl, Postman, sp
 
 Notes:
 - **Dates** are unix timestamps in seconds or date strings, in UTC unless they contain a time zone.
-- **Time conversion**: MetaTrader 5 uses the server's local time. The bridge converts it with the server's *current* offset, so times from the other side of a daylight saving change are off by one hour.
+- **Times** in the responses are converted from server time to UTC. See [Server time](#server-time) for the limits.
 - **`/history/deals`** uses only the first one given of `position`, `ticket` (the ticket of the order, not of the deal) and the period. If only `start` or `end` is given, the period is open on the other side.
 - **`/order`** takes `{"symbol": "XAUUSD", "type": "BUY", "volume": 0.01}` and optionally `sl`, `tp`, `comment` and `magic` (default: `123456`). If the response has a `warning`, the order was accepted but may be filled only in part. Do not send it again; check `/positions`.
 - **`/close`** takes `{"ticket": 12345678}` and closes the whole position.
 - **`/modify`** takes `{"ticket": 12345678, "sl": 2005.0, "update_sl": true}`, and the same with `tp` and `update_tp`. Only prices whose `update_` flag is true are changed; `0` removes one.
 - If a trade request gets no answer, it may still have been executed. Check `/positions` before you retry.
+
+### Server time
+
+MetaTrader 5 returns times in the local time of the trade server, and does not say which time zone that is. By default, the bridge compares live quotes with the clock to find the *current* offset. This has two limits:
+
+- While the market is closed, the offset cannot be found. If the bridge has not seen a live quote since it started, `/rates`, `/rates_range`, `/tick`, `/ticks_from`, `/ticks_range` and `/history/deals` return `503`. Orders and closes work, and `/positions` returns the positions with an `X-MT5-Bridge-Warning` header, because their times may be off by hours.
+- Times from the other side of a daylight saving change may be off by one hour. Responses that may contain such times have the same header. The client prints it to stderr, and `client.last_warning` contains it in Python.
+
+`--server-timezone` avoids both. Compare the clock in the Market Watch window of the terminal with UTC to find the right value:
+
+| Server time | Value |
+|---|---|
+| UTC+2 in winter, UTC+3 in summer, changing with the US | `America/New_York+7` |
+| UTC+2 in winter, UTC+3 in summer, changing with Europe | `Europe/Athens` |
+| Always the same, for example UTC+3 | `+3` |
+
+The two changing kinds differ only for a few weeks in March, and from late October to early November. With a wrong value, times are wrong without a warning.
+
+> **Changed after 1.9.0**: While the offset was unknown, server time or times off by hours were returned as UTC. `--no-utc` returns server time for all requests, as before.
 
 ### Historical Tick Data (v1.5.0+)
 

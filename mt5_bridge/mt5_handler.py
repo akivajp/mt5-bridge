@@ -18,10 +18,81 @@ else:
     mt5 = None
 
 import pandas as pd
-from datetime import datetime, timezone
+import re
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 import logging
-from typing import Optional, Dict, List, Union
+from typing import Any, Optional, Dict, List, Union
+from zoneinfo import ZoneInfo
 
+_EPOCH = datetime(1970, 1, 1)
+
+
+class ServerTimeUnknown(RuntimeError):
+    """The offset between server time and UTC is not known / サーバー時刻と UTC の差が分からない"""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The time zone of the trade server is not known yet, because no live quote has arrived "
+            "(the market may be closed). Start the server with --server-timezone to set it, "
+            "or with --no-utc to get server time"
+        )
+
+
+class ServerTimezone:
+    """
+    Time zone of the trade server, including its daylight saving rule.
+
+    `spec` は、タイムゾーンの名前（Europe/Athens）、固定の時差（+3、+05:30）、またはその組み合わせ。
+    ニューヨークの夏時間に合わせて GMT+2 / +3 を切り替えるサーバーは America/New_York+7 と書ける。
+
+    Raises:
+        ValueError: `spec` を読めないとき
+    """
+
+    def __init__(self, spec: str) -> None:
+        self._zone, self._shift = self._parse(spec.strip())
+        # Records come in long runs of close times, so look up each quarter of an hour only once /
+        # 近い時刻のデータが大量に続くので、15分ごとに1回だけ調べる
+        self._offset_at = lru_cache(maxsize=4096)(self._find_offset)
+
+    @staticmethod
+    def _parse(spec: str) -> tuple[ZoneInfo, int]:
+        """Split into a zone and a shift in seconds / タイムゾーンと、そこからのずれ（秒）に分ける"""
+        # The whole text first: names such as Etc/GMT+3 contain a sign / 符号を含む名前があるので、まず全体を名前とみなす
+        match = re.fullmatch(r"(.*?)([+-])(\d{1,2})(?::?([0-5]\d))?", spec)
+        candidates = [(spec, 0)]
+        if match:
+            shift = int(match[3]) * 3600 + int(match[4] or 0) * 60
+            if shift <= 14 * 3600:
+                candidates.append((match[1] or "UTC", -shift if match[2] == "-" else shift))
+        for name, shift in candidates:
+            try:
+                return ZoneInfo(name), shift
+            except (KeyError, ValueError, OSError):  # Unknown name, bad path, directory / 無い名前や、名前でないもの
+                continue
+        raise ValueError(f"Unknown time zone: {spec!r} (examples: Europe/Athens, America/New_York+7, +3)")
+
+    def _find_offset(self, quarter: int) -> int:
+        """Offset from UTC in seconds, for a server time in units of 15 minutes / 15分単位のサーバー時刻に対する差"""
+        local = _EPOCH + timedelta(seconds=quarter * 900 - self._shift)
+        offset = self._zone.utcoffset(local)
+        assert offset is not None
+        return int(offset.total_seconds()) + self._shift
+
+    def to_utc(self, server_ts: int) -> int:
+        """Convert server time to UTC; in the repeated hour at the end of DST, the first one is assumed.
+
+        サーバー時刻を UTC にする。夏時間の終わりに2回ある1時間は、1回目とみなす
+        """
+        return server_ts - self._offset_at(server_ts // 900)
+
+    def to_server(self, utc_ts: float) -> float:
+        """Convert UTC to server time / UTC をサーバー時刻にする"""
+        utc = (_EPOCH + timedelta(seconds=utc_ts)).replace(tzinfo=timezone.utc)
+        offset = utc.astimezone(self._zone).utcoffset()
+        assert offset is not None
+        return utc_ts + offset.total_seconds() + self._shift
 
 
 class MT5Handler:
@@ -32,6 +103,10 @@ class MT5Handler:
     # 再推定時に許容するオフセットの変動幅 (秒)。
     # サーバーのタイムゾーンが変わるのは夏時間切り替え時のみで、その幅は最大1時間。
     _MAX_OFFSET_DRIFT_SEC = 3600
+    # How long the first request waits for a live quote, and the pause before waiting again (seconds) /
+    # 最初の要求で新しいティックを待つ秒数と、待っても来なかったときに次に待つまでの秒数
+    _OFFSET_WAIT_SEC = 2.5
+    _OFFSET_WAIT_PAUSE_SEC = 60
     # Pause after a refused login (seconds) / ログインを拒否された後、次に試すまでの秒数
     _LOGIN_RETRY_SEC = 60
 
@@ -42,7 +117,8 @@ class MT5Handler:
         password: Optional[str] = None,
         server: Optional[str] = None,
         use_utc: bool = True,
-        offset_ttl_hours: float = 6.0
+        offset_ttl_hours: float = 6.0,
+        server_timezone: Optional[ServerTimezone] = None
     ):
         self.connected = False
         self.program_path = program_path
@@ -50,6 +126,8 @@ class MT5Handler:
         self.password = password
         self.server = server
         self.use_utc = use_utc
+        # If given, nothing is estimated / 指定があれば推定しない
+        self.server_timezone = server_timezone
         self._server_offset_sec: Optional[int] = None
         # offsetキャッシュのTTL管理(長期間起動で古いoffsetが使われ続け、
         # 夏時間切り替えやMT5端末再接続後のサーバー時刻変動に追従できなくなる問題の対策)
@@ -59,6 +137,7 @@ class MT5Handler:
         self._offset_symbol: Optional[str] = None
         self._offset_estimates: Dict[str, tuple[int, int]] = {}
         self._offset_ttl_sec: float = offset_ttl_hours * 3600.0
+        self._offset_wait_after = 0.0
         # State of a refused login / 拒否されたログインの状態
         self._login_failed = False
         self._login_retry_at = 0.0
@@ -173,6 +252,9 @@ class MT5Handler:
         Estimate server timezone offset relative to UTC using the given symbol's tick time.
         Offset = ServerTime - UTC.
         """
+        if self.server_timezone is not None:
+            return
+
         # TTL内ならキャッシュ使用。TTL超過で再計算(古いoffsetの永続キャッシュ問題を回避)。
         if self._offset_is_fresh():
             return
@@ -248,10 +330,90 @@ class MT5Handler:
             self._offset_updated_at = utc_ts
             self._offset_estimates.clear()
 
+    def _latest_symbol(self) -> Optional[str]:
+        """Symbol in Market Watch with the latest quote / 気配値表示のうち、最後に値が付いたシンボル"""
+        symbols = [s for s in mt5.symbols_get() or () if getattr(s, "visible", False)]
+        return max(symbols, key=lambda s: getattr(s, "time", 0)).name if symbols else None
+
+    def _require_server_offset(self, symbol: str) -> None:
+        """
+        Make sure that the offset is reliable, or raise ServerTimeUnknown.
+
+        休場中のティックは止まっているので、そこから計算した差は数時間ずれうる。値の新しいティックが来て
+        差を確認できるまでは、間違った時刻を黙って返さずに例外にする。一度確認できれば、休場中もその値を使う。
+        """
+        if not self.use_utc or self.server_timezone is not None:
+            return
+        self._update_server_offset(symbol)
+        if self._offset_updated_at is not None:
+            return
+        if time.monotonic() >= self._offset_wait_after:
+            # Usually the next quote arrives within a second. Another symbol may trade while this one does not /
+            # 取引時間中なら、普通は1秒以内に次のティックが来る。このシンボルが休場でも、ほかは動いていることがある
+            symbols = {symbol, self._latest_symbol() or symbol}
+            deadline = time.monotonic() + self._OFFSET_WAIT_SEC
+            while time.monotonic() < deadline:
+                time.sleep(0.25)
+                for name in symbols:
+                    self._update_server_offset(name)
+                if self._offset_updated_at is not None:
+                    return
+            # Do not make every request wait while the market is closed / 休場中に、要求のたびに待たせない
+            self._offset_wait_after = time.monotonic() + self._OFFSET_WAIT_PAUSE_SEC
+        raise ServerTimeUnknown()
+
+    def time_warning(self, times: List[int]) -> Optional[str]:
+        """
+        Describe why converted times may be wrong, or return None.
+
+        Args:
+            times: 応答に含まれる時刻（変換後）
+        """
+        if not self.use_utc or self.server_timezone is not None or not times:
+            return None
+        if self._offset_updated_at is None:
+            return (
+                "The time zone of the trade server is not known yet, so times may be off by hours. "
+                "Set --server-timezone"
+            )
+        # The rule of the server is unknown, so test the usual ones: US and European daylight saving /
+        # サーバーの規則は分からないので、よく使われる米国と欧州の夏時間で調べる
+        now = self._utc_now()
+        times = [ts for ts in times if ts > 0] or [int(now)]
+        samples = [*range(min(times), max(times), 30 * 86400), max(times)]
+        for name in ("America/New_York", "Europe/London"):
+            zone = ZoneInfo(name)
+            current = datetime.fromtimestamp(now, tz=zone).utcoffset()
+            if any(datetime.fromtimestamp(ts, tz=zone).utcoffset() != current for ts in samples):
+                return (
+                    "Times from the other side of a daylight saving change may be off by one hour. "
+                    "Set --server-timezone"
+                )
+        return None
+
+    def _to_server_time(self, utc_ts: float) -> float:
+        """Convert UTC to server time for a query; the reverse of _apply_time_correction / 問い合わせ用の逆変換"""
+        if not self.use_utc:
+            return utc_ts
+        if self.server_timezone is not None:
+            return self.server_timezone.to_server(utc_ts)
+        return utc_ts + (self._server_offset_sec or 0)
+
+    def _query_time(self, utc_ts: float) -> datetime:
+        """
+        Server time to pass to MetaTrader5, never before 1970.
+
+        タイムゾーンなしの datetime は使わない。Windows では 1970 年の直後の値を変換できず、
+        「最初から」のつもりの start=0 がエラーになる。
+        """
+        return datetime.fromtimestamp(max(self._to_server_time(utc_ts), 0), tz=timezone.utc)
+
     def _apply_time_correction(self, ts: int) -> int:
         """Convert server timestamp to UTC if use_utc is True."""
         if not self.use_utc:
             return ts
+        if self.server_timezone is not None:
+            return self.server_timezone.to_utc(ts)
         # If offset not yet calculated, we can't correct yet (or assume 0)
         # We rely on _update_server_offset being called before or during.
         return int(ts - (self._server_offset_sec or 0))
@@ -275,6 +437,8 @@ class MT5Handler:
         # time_msc が未設定(0)のレコードは補正すると負値になるため対象外とする
         if ts_msc == 0:
             return 0
+        if self.server_timezone is not None:
+            return self.server_timezone.to_utc(ts_msc // 1000) * 1000 + ts_msc % 1000
         return int(ts_msc - (self._server_offset_sec or 0) * 1000)
 
     def get_rates(self, symbol: str, timeframe_str: str, num_bars: int) -> Optional[List[Dict]]:
@@ -314,13 +478,12 @@ class MT5Handler:
         # Copy rates from current time backwards
         rates = mt5.copy_rates_from_pos(symbol, mt5_tf, 0, num_bars)
         
-        if self.use_utc:
-            self._update_server_offset(symbol)
-        
         if rates is None:
             logger.error(f"Failed to get rates for {symbol}")
             return None
             
+        self._require_server_offset(symbol)
+
         # Convert to list of dicts (handling numpy types)
         # rates is a numpy record array
         result = []
@@ -375,12 +538,10 @@ class MT5Handler:
 
         # copy_rates_range はサーバー時間を受け取ることを期待するため、
         # UTC -> ServerTime の逆変換を適用する
-        if self.use_utc:
-            self._update_server_offset(symbol)
+        self._require_server_offset(symbol)
         
-        offset = self._server_offset_sec or 0
-        server_from = datetime.fromtimestamp(date_from.timestamp() + offset)
-        server_to = datetime.fromtimestamp(date_to.timestamp() + offset)
+        server_from = self._query_time(date_from.timestamp())
+        server_to = self._query_time(date_to.timestamp())
 
         rates = mt5.copy_rates_range(symbol, mt5_tf, server_from, server_to)
         
@@ -403,9 +564,11 @@ class MT5Handler:
             
         return result
 
-    def get_tick(self, symbol: str) -> Optional[Dict]:
+    def _read_tick(self, symbol: str) -> Optional[Any]:
         """
-        Get latest tick data.
+        Get the latest tick as it is, in server time.
+
+        注文と決済は値段しか使わないので、時差が分からなくても止めないようにこちらを使う。
         """
         if not self.connected:
             if not self.initialize():
@@ -414,10 +577,21 @@ class MT5Handler:
         tick = mt5.symbol_info_tick(symbol)
         if tick is None:
             logger.error(f"Failed to get tick for {symbol}")
+        return tick
+
+    def get_tick(self, symbol: str) -> Optional[Dict]:
+        """
+        Get latest tick data.
+        """
+        tick = self._read_tick(symbol)
+        if tick is None:
             return None
-            
-        if self.use_utc:
-            self._update_server_offset(symbol)
+        if self.use_utc and self.server_timezone is None and self._offset_updated_at is None:
+            self._require_server_offset(symbol)
+            # It may have waited, so do not return an old price / 待った場合に、古い値段を返さない
+            tick = self._read_tick(symbol) or tick
+        else:
+            self._require_server_offset(symbol)
 
         return {
             "time": self._apply_time_correction(int(tick.time)),
@@ -463,11 +637,9 @@ class MT5Handler:
         mt5_flags = flag_map.get(flags.upper(), mt5.COPY_TICKS_ALL)
         
         # UTC -> ServerTime の逆変換を適用
-        if self.use_utc:
-            self._update_server_offset(symbol)
+        self._require_server_offset(symbol)
         
-        offset = self._server_offset_sec or 0
-        server_from = datetime.fromtimestamp(date_from.timestamp() + offset)
+        server_from = self._query_time(date_from.timestamp())
         
         ticks = mt5.copy_ticks_from(symbol, server_from, count, mt5_flags)
         
@@ -526,12 +698,10 @@ class MT5Handler:
         mt5_flags = flag_map.get(flags.upper(), mt5.COPY_TICKS_ALL)
         
         # UTC -> ServerTime の逆変換を適用
-        if self.use_utc:
-            self._update_server_offset(symbol)
+        self._require_server_offset(symbol)
         
-        offset = self._server_offset_sec or 0
-        server_from = datetime.fromtimestamp(date_from.timestamp() + offset)
-        server_to = datetime.fromtimestamp(date_to.timestamp() + offset)
+        server_from = self._query_time(date_from.timestamp())
+        server_to = self._query_time(date_to.timestamp())
         
         ticks = mt5.copy_ticks_range(symbol, server_from, server_to, mt5_flags)
         
@@ -621,6 +791,8 @@ class MT5Handler:
 
         # Without this, the times stay in server time until some price is requested /
         # 価格の要求が一度も無いうちは、時刻がサーバー時刻のまま返ってしまう
+        # An unknown offset is not an error here: callers must not take it for "no positions". See time_warning() /
+        # 差が分からなくても、ここではエラーにしない。呼び出し側が「ポジションなし」と取り違えると危ない
         if self.use_utc and positions:
             self._update_server_offset(positions[0].symbol)
 
@@ -673,22 +845,21 @@ class MT5Handler:
                 return None
 
         # Determine timezone offset
-        if self.use_utc and not self._offset_is_fresh():
+        if self.use_utc and self.server_timezone is None and not self._offset_is_fresh():
             # Listing all symbols is slow, so prefer the one used before / 全シンボルの取得は遅いので、前に使ったものを優先する
             symbols = None if self._offset_symbol else mt5.symbols_get()
             if self._offset_symbol:
-                self._update_server_offset(self._offset_symbol)
+                self._require_server_offset(self._offset_symbol)
             elif symbols and len(symbols) > 0:
-                self._update_server_offset(symbols[0].name)
+                self._require_server_offset(symbols[0].name)
             else:
-                self._update_server_offset("XAUUSDz")
+                self._require_server_offset("XAUUSDz")
 
         if position is not None:
             deals = mt5.history_deals_get(position=position)
         elif ticket is not None:
             deals = mt5.history_deals_get(ticket=ticket)
         else:
-            offset = self._server_offset_sec or 0
             # An open end means "until now" or "from the beginning"; without both, the last 24 hours /
             # 片方だけの指定は「現在まで」「最初から」、両方とも無ければ直近24時間
             to_ts = date_to.timestamp() if date_to is not None else datetime.now(timezone.utc).timestamp()
@@ -696,8 +867,8 @@ class MT5Handler:
                 from_ts = date_from.timestamp()
             else:
                 from_ts = 0 if date_to is not None else to_ts - 86400
-            server_from = datetime.fromtimestamp(max(from_ts + offset, 0), tz=timezone.utc)
-            server_to = datetime.fromtimestamp(max(to_ts + offset, 0), tz=timezone.utc)
+            server_from = self._query_time(from_ts)
+            server_to = self._query_time(to_ts)
             deals = mt5.history_deals_get(server_from, server_to)
 
         if deals is None:
@@ -762,7 +933,7 @@ class MT5Handler:
                 return None, message
                 
         # Get current price for filling request
-        tick = self.get_tick(symbol)
+        tick = self._read_tick(symbol)
         if tick is None:
             message = f"{symbol} のティック情報を取得できません"
             logger.error(message)
@@ -770,7 +941,7 @@ class MT5Handler:
             
         action = mt5.TRADE_ACTION_DEAL
         mt5_type = mt5.ORDER_TYPE_BUY if order_type == "BUY" else mt5.ORDER_TYPE_SELL
-        price = tick['ask'] if order_type == "BUY" else tick['bid']
+        price = float(tick.ask if order_type == "BUY" else tick.bid)
         
         base_request = {
             "action": action,
@@ -873,11 +1044,11 @@ class MT5Handler:
         order_type = mt5.ORDER_TYPE_SELL if pos.type == mt5.ORDER_TYPE_BUY else mt5.ORDER_TYPE_BUY
         
         # Get current price
-        tick = self.get_tick(symbol)
+        tick = self._read_tick(symbol)
         if tick is None:
             return False, f"Failed to get tick for {symbol}"
             
-        price = tick['bid'] if order_type == mt5.ORDER_TYPE_SELL else tick['ask']
+        price = float(tick.bid if order_type == mt5.ORDER_TYPE_SELL else tick.ask)
         
         base_request = {
             "action": mt5.TRADE_ACTION_DEAL,

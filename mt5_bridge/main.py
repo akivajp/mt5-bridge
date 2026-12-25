@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, FiniteFloat, field_validator
 from typing import List, Optional
@@ -20,11 +20,11 @@ from importlib.metadata import version, PackageNotFoundError
 
 # Try relative imports (package mode), fallback to path manipulation (script mode)
 try:
-    from .mt5_handler import MT5Handler
+    from .mt5_handler import MT5Handler, ServerTimeUnknown, ServerTimezone
     from .client import BridgeClient
 except ImportError:
     sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from mt5_bridge.mt5_handler import MT5Handler
+    from mt5_bridge.mt5_handler import MT5Handler, ServerTimeUnknown, ServerTimezone
     from mt5_bridge.client import BridgeClient
 
 app = FastAPI(title="MT5 Bridge API")
@@ -72,6 +72,17 @@ async def check_access(request: Request, call_next):
         if is_foreign_origin(origin, request.headers.get("host", "")):
             return JSONResponse({"detail": "Requests from other websites are not allowed"}, status_code=403)
     return await call_next(request)
+
+@app.exception_handler(ServerTimeUnknown)
+async def server_time_unknown(request: Request, exc: ServerTimeUnknown):
+    """Answer 503 instead of times that may be wrong by hours / 数時間ずれうる時刻を返さずに 503 を返す"""
+    return JSONResponse({"detail": str(exc)}, status_code=503)
+
+def add_time_warning(response: Response, rows: list) -> None:
+    """Tell in a header that the times may be off / 時刻がずれている可能性を、応答のヘッダーで知らせる"""
+    warning = mt5_handler.time_warning([row["time"] for row in rows])
+    if warning:
+        response.headers["X-MT5-Bridge-Warning"] = warning
 
 def parse_datetime(val: str) -> int:
     """Parse a string as a unix timestamp or a datetime string."""
@@ -242,6 +253,7 @@ def get_symbols():
 
 @app.get("/rates/{symbol:path}", response_model=List[Rate])
 def get_rates(
+    response: Response,
     symbol: str, 
     timeframe: str = Query(..., description="Timeframe (e.g., M1, H1)"), 
     count: int = Query(1000, description="Number of bars")
@@ -249,10 +261,12 @@ def get_rates(
     rates = mt5_handler.get_rates(symbol, timeframe, count)
     if rates is None:
         raise HTTPException(status_code=500, detail=f"Failed to get rates for {symbol}")
+    add_time_warning(response, rates)
     return rates
 
 @app.get("/rates_range/{symbol:path}", response_model=List[Rate])
 def get_rates_range(
+    response: Response,
     symbol: str,
     timeframe: str = Query(..., description="Timeframe (e.g., M1, H1)"),
     start: str = Query(..., description="Start timestamp or datetime string (UTC)"),
@@ -263,6 +277,7 @@ def get_rates_range(
     rates = mt5_handler.get_rates_range(symbol, timeframe, date_from, date_to)
     if rates is None:
         raise HTTPException(status_code=500, detail=f"Failed to get rates range for {symbol}")
+    add_time_warning(response, rates)
     return rates
 
 @app.get("/tick/{symbol:path}", response_model=Tick)
@@ -281,6 +296,7 @@ def get_book(symbol: str):
 
 @app.get("/ticks_from/{symbol:path}", response_model=List[HistoricalTick])
 def get_ticks_from(
+    response: Response,
     symbol: str,
     start: str = Query(..., description="Start timestamp or datetime string (UTC)"),
     count: int = Query(1000, description="Number of ticks to retrieve"),
@@ -296,10 +312,12 @@ def get_ticks_from(
     ticks = mt5_handler.get_ticks_from(symbol, date_from, count, flags)
     if ticks is None:
         raise HTTPException(status_code=500, detail=f"Failed to get ticks from {symbol}")
+    add_time_warning(response, ticks)
     return ticks
 
 @app.get("/ticks_range/{symbol:path}", response_model=List[HistoricalTick])
 def get_ticks_range(
+    response: Response,
     symbol: str,
     start: str = Query(..., description="Start timestamp or datetime string (UTC)"),
     end: str = Query(..., description="End timestamp or datetime string (UTC)"),
@@ -317,6 +335,7 @@ def get_ticks_range(
     ticks = mt5_handler.get_ticks_range(symbol, date_from, date_to, flags)
     if ticks is None:
         raise HTTPException(status_code=500, detail=f"Failed to get ticks range for {symbol}")
+    add_time_warning(response, ticks)
     return ticks
 
 @app.get("/account", response_model=Account)
@@ -328,6 +347,7 @@ def get_account():
 
 @app.get("/positions", response_model=List[Position])
 def get_positions(
+    response: Response,
     symbols: Optional[str] = Query(None, description="Comma-separated list of symbols to filter (e.g., 'XAUUSD,BTCUSD')"),
     magic: Optional[int] = Query(None, description="Magic number to filter positions by"),
 ):
@@ -341,10 +361,12 @@ def get_positions(
     positions = mt5_handler.get_positions(symbols=symbol_list, magic=magic)
     if positions is None:
         raise HTTPException(status_code=500, detail="Failed to get positions")
+    add_time_warning(response, positions)
     return positions
 
 @app.get("/history/deals", response_model=List[Deal])
 def get_history_deals(
+    response: Response,
     position: Optional[int] = Query(None, description="Position ID to filter deals by"),
     ticket: Optional[int] = Query(None, description="Order ticket to filter deals by"),
     start: Optional[str] = Query(None, description="Start timestamp or datetime string (UTC)"),
@@ -361,6 +383,7 @@ def get_history_deals(
     )
     if deals is None:
         raise HTTPException(status_code=500, detail="Failed to get historical deals")
+    add_time_warning(response, deals)
     return deals
 
 class OrderRequest(BaseModel):
@@ -469,6 +492,13 @@ def main():
         help="Require this key in the X-API-Key header (default: env MT5_BRIDGE_API_KEY; no key if unset)",
     )
     server_parser.add_argument("--no-utc", action="store_true", help="Disable UTC conversion")
+    server_parser.add_argument(
+        "--server-timezone",
+        default=None,
+        metavar="ZONE",
+        help="Time zone of the trade server, e.g. Europe/Athens, America/New_York+7 or +3 "
+        "(default: estimate the current offset from live quotes)",
+    )
 
     # Client command
     client_parser = subparsers.add_parser("client", help="Run MT5 Bridge Client")
@@ -573,6 +603,13 @@ def main():
             mt5_handler.server = args.mt5_server
         
         # Configure UTC conversion
+        if args.server_timezone is not None:
+            if args.no_utc:
+                server_parser.error("--server-timezone and --no-utc cannot be used together")
+            try:
+                mt5_handler.server_timezone = ServerTimezone(args.server_timezone)
+            except ValueError as e:
+                server_parser.error(str(e))
         mt5_handler.use_utc = not args.no_utc
         if mt5_handler.use_utc:
             print("UTC conversion enabled (Server Time -> UTC)")
