@@ -105,6 +105,26 @@ def test_unknown_result_is_not_503(mt5: FakeMT5) -> None:
         assert api.post(path, json=body).status_code == 500, path
 
 
+def test_earlier_failure_does_not_describe_a_sent_order(mt5: FakeMT5) -> None:
+    """前の要求で記録された 503 や 400 を、結果の分からない注文の理由として返さない。"""
+    mt5.positions = (mt5.position(),)
+    mt5.error = (-10005, "IPC timeout")
+    handler = main.mt5_handler
+    for send in (
+        lambda: handler.send_order("XAUUSD", "BUY", 0.1),
+        lambda: handler.close_position(5),
+        lambda: handler.modify_position(5, 1.0, None, True, False),
+    ):
+        mt5.results = [None]
+        handler._failure.status = 503
+        send()
+        assert handler.take_failure_status() == 500
+    # Also within one order that is tried with another filling / filling を変えて送り直したときも同じ
+    mt5.results = [mt5.result(10014, "Unsupported filling"), None]
+    handler.send_order("XAUUSD", "BUY", 0.1)
+    assert handler.take_failure_status() == 500
+
+
 def test_errors_of_trades(mt5: FakeMT5) -> None:
     order, close, modify = TRADES
     assert api.post("/modify", json={"ticket": 5}).status_code == 400
