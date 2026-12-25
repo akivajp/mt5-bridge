@@ -1,6 +1,7 @@
 import sys
 import logging
 import threading
+import time
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -31,6 +32,8 @@ class MT5Handler:
     # 再推定時に許容するオフセットの変動幅 (秒)。
     # サーバーのタイムゾーンが変わるのは夏時間切り替え時のみで、その幅は最大1時間。
     _MAX_OFFSET_DRIFT_SEC = 3600
+    # Pause after a refused login (seconds) / ログインを拒否された後、次に試すまでの秒数
+    _LOGIN_RETRY_SEC = 60
 
     def __init__(
         self,
@@ -52,6 +55,9 @@ class MT5Handler:
         # 夏時間切り替えやMT5端末再接続後のサーバー時刻変動に追従できなくなる問題の対策)
         self._offset_updated_at: Optional[datetime] = None
         self._offset_ttl_sec: float = offset_ttl_hours * 3600.0
+        # State of a refused login / 拒否されたログインの状態
+        self._login_failed = False
+        self._login_retry_at = 0.0
         # Tickets being closed now / 決済の処理中のチケット
         self._closing: set[int] = set()
         self._closing_lock = threading.Lock()
@@ -60,6 +66,10 @@ class MT5Handler:
         """
         Initialize connection to MetaTrader 5 terminal.
         """
+        # Do not repeat a refused login for every request / 拒否されたログインを、要求のたびに繰り返さない
+        if self._login_failed and time.monotonic() < self._login_retry_at:
+            return False
+
         # If path is specified, use it
         init_args = {}
         if self.program_path:
@@ -85,8 +95,11 @@ class MT5Handler:
             if not authorized:
                 logger.error("failed to connect at account #%d, error code: %s", self.login, mt5.last_error())
                 self.connected = False
+                self._login_failed = True
+                self._login_retry_at = time.monotonic() + self._LOGIN_RETRY_SEC
                 return False
             logger.info("MT5 login successful")
+        self._login_failed = False
 
         logger.info("MT5 initialized successfully")
         self.connected = True
@@ -97,11 +110,13 @@ class MT5Handler:
         Check if connection is still alive using terminal_info.
         Attempt to reconnect if lost.
         """
-        if not mt5.terminal_info():
+        # After a refused login the terminal is alive, but with another account. Do not trade with it /
+        # ログインに失敗しても端末は動いていて、別の口座に接続していることがある。その口座は使わない
+        if mt5 is None or self._login_failed or not mt5.terminal_info():
             self.connected = False
             logger.warning("Connection lost. Attempting to reconnect...")
             return self.initialize()
-        
+
         self.connected = True
         return True
 
@@ -109,7 +124,8 @@ class MT5Handler:
         """
         Shutdown connection to MetaTrader 5.
         """
-        mt5.shutdown()
+        if mt5 is not None:
+            mt5.shutdown()
         self.connected = False
         logger.info("MT5 connection shutdown")
 
