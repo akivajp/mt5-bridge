@@ -27,16 +27,27 @@ class BridgeClient:
 
         # Failure of the latest request, or None if it succeeded / 直近の要求の失敗（成功していれば None）
         self.last_error: Optional[str] = None
+        # Warning of the server about the latest data, e.g. that times may be off /
+        # 直近のデータについてのサーバーからの注意（時刻がずれている可能性など）
+        self.last_warning: Optional[str] = None
+        self._shown_warning: Optional[str] = None
 
     def _data(self, resp: httpx.Response) -> Any:
         """Return the data of a successful response / 成功した応答のデータを返す"""
         resp.raise_for_status()
         self.last_error = None
+        warning = resp.headers.get("X-MT5-Bridge-Warning")
+        self.last_warning = warning if isinstance(warning, str) else None
+        if self.last_warning and self.last_warning != self._shown_warning:
+            # Only once, not for every part of a long download / 分割して取得するたびに繰り返さない
+            print(f"Warning: {self.last_warning}", file=sys.stderr)
+            self._shown_warning = self.last_warning
         return resp.json()
 
     def _describe(self, e: httpx.HTTPError) -> str:
         """Describe a failure with the reason given by the server / サーバーが返した理由を含めて失敗を説明する"""
         self.last_error = describe_error(e)
+        self.last_warning = None
         return self.last_error
 
     def _report(self, message: str, e: httpx.HTTPError) -> None:

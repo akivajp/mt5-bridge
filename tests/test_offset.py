@@ -1,11 +1,13 @@
 """Estimation of the server's UTC offset / サーバー時刻と UTC の差の推定"""
 
+import contextlib
 import time
 
 import pytest
 
 from fake_mt5 import FakeMT5
 from mt5_bridge import main
+from mt5_bridge.mt5_handler import ServerTimeUnknown
 
 H = 3600
 
@@ -22,13 +24,16 @@ class Clock:
         """Get a tick after `advance` hours; the tick is `stale` seconds old / 時間を進めてティックを取得する"""
         self.now += int(advance * H)
         self.mt5.tick_time = self.now + server_offset - stale
-        main.mt5_handler.get_tick("XAUUSD")
+        # Not known before the second quote / 2つ目のティックが来るまでは分からない
+        with contextlib.suppress(ServerTimeUnknown):
+            main.mt5_handler.get_tick("XAUUSD")
         return main.mt5_handler._server_offset_sec
 
 
 @pytest.fixture
 def clock(mt5: FakeMT5, monkeypatch: pytest.MonkeyPatch) -> Clock:
     clock = Clock(mt5)
+    monkeypatch.setattr(main.mt5_handler, "_OFFSET_WAIT_SEC", 0, raising=False)
     monkeypatch.setattr(main.mt5_handler, "_utc_now", lambda: float(clock.now), raising=False)
     return clock
 
