@@ -92,6 +92,16 @@ class MT5Handler:
             # Without a connection, no symbol is found either / 接続が切れたときも、シンボルは見つからない
             self._failure.status = 503 if mt5.last_error()[0] <= self._RES_E_INTERNAL else 404
 
+    def _send(self, request: Dict[str, Any]) -> Any:
+        """
+        Send an order; from here on, the failure may no longer be reported as "not sent".
+
+        前に記録された理由（接続なしの 503 など）が残っていると、結果の分からない注文が「送っていない」と
+        伝わり、再試行で二重の取引になる。送る直前に必ず消す。
+        """
+        self._failure.status = 500
+        return mt5.order_send(request)
+
     def initialize(self) -> bool:
         """
         Initialize connection to MetaTrader 5 terminal.
@@ -846,7 +856,7 @@ class MT5Handler:
             if filling is not None:
                 request["type_filling"] = filling
             filling_label = "default" if filling is None else str(filling)
-            result = mt5.order_send(request)
+            result = self._send(request)
             if result is None:
                 # result=None は通信/端末側の問題の可能性が高く、filling を変えても改善しないことが多い
                 error_code = mt5.last_error()
@@ -955,7 +965,7 @@ class MT5Handler:
             if filling is not None:
                 request["type_filling"] = filling
             filling_label = "default" if filling is None else str(filling)
-            result = mt5.order_send(request)
+            result = self._send(request)
             if result is None:
                 error_code = mt5.last_error()
                 last_error = f"order_send returned None with filling={filling_label} (error={error_code})"
@@ -1031,7 +1041,7 @@ class MT5Handler:
             "tp": tp_value,
         }
 
-        result = mt5.order_send(request)
+        result = self._send(request)
         if result is None:
             logger.error("Modify position failed: result is None")
             return False, "order_send returned None"
