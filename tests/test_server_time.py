@@ -18,9 +18,11 @@ api = TestClient(main.app, raise_server_exceptions=False)
 
 H = 3600
 WARNING = "X-MT5-Bridge-Warning"
+# Not near 1970, which naive datetimes on Windows cannot convert back / 1970 年の直後は、Windows では変換できない
+PERIOD = "start=1767225600&end=1767225601"
 DATA = [
-    "/rates/XAUUSD?timeframe=M1", "/rates_range/XAUUSD?timeframe=M1&start=0&end=1", "/tick/XAUUSD",
-    "/ticks_from/XAUUSD?start=0", "/ticks_range/XAUUSD?start=0&end=1", "/history/deals",
+    "/rates/XAUUSD?timeframe=M1", f"/rates_range/XAUUSD?timeframe=M1&{PERIOD}", "/tick/XAUUSD",
+    "/ticks_from/XAUUSD?start=1767225600", f"/ticks_range/XAUUSD?{PERIOD}", "/history/deals",
 ]
 
 
