@@ -1,5 +1,6 @@
 import sys
 import logging
+import threading
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -51,6 +52,9 @@ class MT5Handler:
         # 夏時間切り替えやMT5端末再接続後のサーバー時刻変動に追従できなくなる問題の対策)
         self._offset_updated_at: Optional[datetime] = None
         self._offset_ttl_sec: float = offset_ttl_hours * 3600.0
+        # Tickets being closed now / 決済の処理中のチケット
+        self._closing: set[int] = set()
+        self._closing_lock = threading.Lock()
 
     def initialize(self) -> bool:
         """
@@ -760,6 +764,20 @@ class MT5Handler:
         Close an existing position.
         Returns: (success, message)
         """
+        # Requests run in parallel threads. Two closes of one position must not both be sent /
+        # 要求は並行して処理されるので、同じポジションの決済を二重に送らない
+        with self._closing_lock:
+            if ticket in self._closing:
+                return False, f"Position {ticket} is already being closed"
+            self._closing.add(ticket)
+        try:
+            return self._close_position(ticket)
+        finally:
+            with self._closing_lock:
+                self._closing.discard(ticket)
+
+    def _close_position(self, ticket: int) -> tuple[bool, str]:
+        """Send the closing order / 決済の注文を送る"""
         if not self.connected:
             if not self.initialize():
                 return False, "Failed to connect to MT5"
@@ -817,10 +835,20 @@ class MT5Handler:
                 error_code = mt5.last_error()
                 last_error = f"order_send returned None with filling={filling_label} (error={error_code})"
                 logger.error(last_error)
-                continue
+                # The first request may have been executed. On a netting account, a second one would
+                # open the opposite position / 届いていた場合に送り直すと、ネッティング口座では反対のポジションが建つ
+                break
             if result.retcode == mt5.TRADE_RETCODE_DONE:
                 logger.info("Position %s closed successfully (filling=%s)", ticket, filling_label)
                 return True, "Success"
+            if result.retcode in (mt5.TRADE_RETCODE_DONE_PARTIAL, mt5.TRADE_RETCODE_PLACED):
+                last_error = (
+                    f"Close order accepted but not confirmed as fully filled ({result.retcode} {result.comment}, "
+                    f"filled volume={result.volume} of {volume}); the position may be still open, "
+                    "so check the positions before retrying"
+                )
+                logger.warning("Position %s: %s", ticket, last_error)
+                break
             last_error = f"filling={filling_label} {result.retcode} で失敗: {result.comment}"
             logger.warning("Close position failed: %s", last_error)
 

@@ -62,3 +62,47 @@ def test_order_retries_only_filling_errors(mt5: FakeMT5) -> None:
     mt5.results = [mt5.result(10016, "Invalid stops")]
     assert order().status_code == 500
     assert len(mt5.requests) == 1
+
+
+def test_close_is_not_resent_without_an_answer(mt5: FakeMT5) -> None:
+    """結果が不明な決済を送り直すと、ネッティング口座では反対のポジションが建つ。"""
+    mt5.positions = (mt5.position(),)
+    mt5.results = [None]
+    mt5.error = (-10005, "IPC timeout")
+    response = api.post("/close", json={"ticket": 5})
+    assert response.status_code == 500 and "IPC timeout" in response.text
+    assert len(mt5.requests) == 1
+
+
+def test_partial_close_is_a_failure(mt5: FakeMT5) -> None:
+    """一部だけ決済されたときは、残りがあるので成功と返さない。"""
+    mt5.positions = (mt5.position(),)
+    mt5.results = [mt5.result(mt5.TRADE_RETCODE_DONE_PARTIAL)]
+    response = api.post("/close", json={"ticket": 5})
+    assert response.status_code == 500 and "still open" in response.text
+
+
+def test_simultaneous_closes_send_one_order(mt5: FakeMT5, monkeypatch: pytest.MonkeyPatch) -> None:
+    mt5.positions = (mt5.position(),)
+    sending, proceed = threading.Event(), threading.Event()
+    send = mt5.order_send
+
+    def slow_send(request: dict[str, Any]) -> Any:
+        sending.set()
+        proceed.wait(5)
+        return send(request)
+
+    monkeypatch.setattr(mt5, "order_send", slow_send)
+    first: list[Any] = []
+    thread = threading.Thread(target=lambda: first.append(main.mt5_handler.close_position(5)))
+    thread.start()
+    assert sending.wait(5)
+    # Let the second one finish even if it is (wrongly) sent / 誤って送られた場合でもテストを止めない
+    threading.Timer(0.3, proceed.set).start()
+    second = main.mt5_handler.close_position(5)
+    thread.join(5)
+    assert first == [(True, "Success")]
+    assert second[0] is False and "already" in second[1]
+    assert len(mt5.requests) == 1
+    # The ticket is released afterwards / 終わった後は、また決済できる
+    assert main.mt5_handler.close_position(5)[0] is True
