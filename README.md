@@ -43,17 +43,19 @@ The package installs a CLI command `mt5-bridge`.
 On your Windows machine with MT5:
 
 ```powershell
-# Only for programs on this machine (recommended if the client runs here too)
-uv run mt5-bridge server --host 127.0.0.1
+# Only for programs on this machine
+uv run mt5-bridge server
 
 # For other machines as well, with a key
 uv run mt5-bridge server --api-key "a-long-random-string"
 
 # Another port
-uv run mt5-bridge server --host 127.0.0.1 --port 8001
+uv run mt5-bridge server --port 8001
 ```
 
-> **Warning**: Without `--host`, the server listens on **all network interfaces** (`0.0.0.0:8000`). Without an API key, anyone who can reach that port can read your account and place orders. See [Security](#security).
+Without `--host`, the server listens on `127.0.0.1:8000` (this machine only), or on all network interfaces (`0.0.0.0:8000`) if an API key is set.
+
+> **Changed after 1.9.0**: The server used to listen on all network interfaces even without a key. If clients on other machines or in WSL can no longer connect, set an API key. `--host 0.0.0.0` restores the old behavior, but then anyone who can reach the port can read your account and place orders. See [Security](#security).
 
 > **Note**: If you are using WSL, please checkout this repository on the **Windows file system** (e.g., `C:\Work\mt5-bridge`) and run the command from PowerShell/Command Prompt. Running Windows Python directly against a directory inside WSL (UNC path like `\\wsl.localhost\Ubuntu\...`) often causes `DLL load failed` errors with libraries like NumPy.
 
@@ -156,7 +158,7 @@ The response includes:
 
 The API can trade with your account, so limit who can reach it.
 
-- If the client runs on the same machine, start the server with `--host 127.0.0.1`.
+- If the client runs on the same machine, start the server without `--host`, or with `--host 127.0.0.1` if you set an API key.
 - If other machines need it, set an API key with `--api-key` or `MT5_BRIDGE_API_KEY`. Clients send it in the `X-API-Key` header; requests without it get `401`. Prefer the environment variable: other users of the machine may see command lines.
 - The connection is plain HTTP, so the key does not protect you from someone who can read the traffic. Do not expose the port to the internet. Use a VPN or an SSH tunnel instead.
 - Orders sent by web pages of other sites (requests whose `Origin` is another site) are refused with `403`, with or without a key. Programs do not send `Origin` and are not affected.
@@ -172,7 +174,7 @@ The API can trade with your account, so limit who can reach it.
 - Run MCP server:
   - `python mt5_bridge/mcp_server.py --api-base http://localhost:8000`
 - If the bridge requires an API key, set `MT5_BRIDGE_API_KEY` for the MCP server as well.
-- With `--http`, the MCP server listens on all network interfaces (`0.0.0.0:8001`) and has no authentication of its own, so add `--host 127.0.0.1`.
+- With `--http`, the MCP server listens on `127.0.0.1:8001` (on all network interfaces up to 1.9.0). It has no authentication of its own: with `--host 0.0.0.0`, anyone who can reach the port can trade.
 
 ## License
 MIT License.

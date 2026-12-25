@@ -41,6 +41,13 @@ def is_loopback(host: str) -> bool:
     except ValueError:
         return False
 
+def default_host(key: Optional[str]) -> str:
+    """Address to listen on without --host: other machines can connect only if a key is set.
+
+    --host が無いときの待ち受け先。キーが無ければ、このマシンからの接続だけを受け付ける
+    """
+    return "0.0.0.0" if key else "127.0.0.1"
+
 def is_foreign_origin(origin: str, host: str) -> bool:
     """Whether a browser sent the request from a page of another site.
 
@@ -439,8 +446,8 @@ def main():
     server_parser = subparsers.add_parser("server", help="Run MT5 Bridge Server (Windows Only)")
     server_parser.add_argument(
         "--host",
-        default="0.0.0.0",
-        help="Host interface to bind (default: 0.0.0.0)",
+        default=None,
+        help="Host interface to bind (default: 0.0.0.0 with an API key, 127.0.0.1 without one)",
     )
     server_parser.add_argument(
         "--port",
@@ -571,16 +578,25 @@ def main():
         # 空文字列は「キーなし」とみなす（空のキーで守られていると誤解させない）
         global api_key
         api_key = args.api_key or None
-        if api_key is None and not is_loopback(args.host):
+        host = args.host or default_host(api_key)
+        if not args.host and api_key is None:
+            # Tell people whose clients on other machines cannot connect any more /
+            # ほかのマシンからつながらなくなった人が、理由と直し方に気づけるようにする
             print(
-                f"WARNING: Listening on {args.host} without an API key. Anyone who can reach port "
+                f"NOTE: Listening on {host} only, because neither --host nor an API key is set. For clients on "
+                "other machines (or in WSL), set --api-key (or MT5_BRIDGE_API_KEY), or pass --host 0.0.0.0.",
+                file=sys.stderr,
+            )
+        if api_key is None and not is_loopback(host):
+            print(
+                f"WARNING: Listening on {host} without an API key. Anyone who can reach port "
                 f"{args.port} can read the account and trade with it. Use --host 127.0.0.1, or set "
                 "--api-key (or MT5_BRIDGE_API_KEY).",
                 file=sys.stderr,
             )
 
         # Run Server
-        uvicorn.run(app, host=args.host, port=args.port)
+        uvicorn.run(app, host=host, port=args.port)
 
     elif args.command == "client":
         client = BridgeClient(base_url=args.url, api_key=args.api_key)
