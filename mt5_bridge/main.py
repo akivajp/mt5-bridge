@@ -240,7 +240,7 @@ def get_symbols():
         raise HTTPException(status_code=500, detail="Failed to get symbols")
     return symbols
 
-@app.get("/rates/{symbol}", response_model=List[Rate])
+@app.get("/rates/{symbol:path}", response_model=List[Rate])
 def get_rates(
     symbol: str, 
     timeframe: str = Query(..., description="Timeframe (e.g., M1, H1)"), 
@@ -251,7 +251,7 @@ def get_rates(
         raise HTTPException(status_code=500, detail=f"Failed to get rates for {symbol}")
     return rates
 
-@app.get("/rates_range/{symbol}", response_model=List[Rate])
+@app.get("/rates_range/{symbol:path}", response_model=List[Rate])
 def get_rates_range(
     symbol: str,
     timeframe: str = Query(..., description="Timeframe (e.g., M1, H1)"),
@@ -265,21 +265,21 @@ def get_rates_range(
         raise HTTPException(status_code=500, detail=f"Failed to get rates range for {symbol}")
     return rates
 
-@app.get("/tick/{symbol}", response_model=Tick)
+@app.get("/tick/{symbol:path}", response_model=Tick)
 def get_tick(symbol: str):
     tick = mt5_handler.get_tick(symbol)
     if tick is None:
         raise HTTPException(status_code=500, detail=f"Failed to get tick for {symbol}")
     return tick
 
-@app.get("/book/{symbol}", response_model=List[BookItem])
+@app.get("/book/{symbol:path}", response_model=List[BookItem])
 def get_book(symbol: str):
     book = mt5_handler.get_market_book(symbol)
     if book is None:
         raise HTTPException(status_code=500, detail=f"Failed to get market book for {symbol}")
     return book
 
-@app.get("/ticks_from/{symbol}", response_model=List[HistoricalTick])
+@app.get("/ticks_from/{symbol:path}", response_model=List[HistoricalTick])
 def get_ticks_from(
     symbol: str,
     start: str = Query(..., description="Start timestamp or datetime string (UTC)"),
@@ -298,7 +298,7 @@ def get_ticks_from(
         raise HTTPException(status_code=500, detail=f"Failed to get ticks from {symbol}")
     return ticks
 
-@app.get("/ticks_range/{symbol}", response_model=List[HistoricalTick])
+@app.get("/ticks_range/{symbol:path}", response_model=List[HistoricalTick])
 def get_ticks_range(
     symbol: str,
     start: str = Query(..., description="Start timestamp or datetime string (UTC)"),

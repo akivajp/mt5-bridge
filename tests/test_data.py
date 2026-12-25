@@ -48,6 +48,33 @@ def test_unknown_tick_flags(mt5: FakeMT5, path: str) -> None:
     assert response.status_code == 400 and "TRADES" in response.text
 
 
+@pytest.mark.parametrize("symbol", ["EUR/USD", "#AAPL", "US.500", "金 1?"])
+def test_symbols_with_special_characters(symbol: str) -> None:
+    """/ や # を含むシンボルが、クライアントと MCP サーバーから取引サーバーまで届く。"""
+    from mt5_bridge import mcp_server
+    from mt5_bridge.client import BridgeClient
+
+    urls: list[str] = []
+
+    def get(url: str, **_: object) -> MagicMock:
+        urls.append(url)
+        return MagicMock()
+
+    with patch("httpx.get", side_effect=get):
+        BridgeClient("").get_tick(symbol)
+    with patch.object(mcp_server, "_request", side_effect=lambda _, path, **__: urls.append(path)):
+        getattr(mcp_server.get_tick, "fn", mcp_server.get_tick)(symbol)
+        getattr(mcp_server.get_rates, "fn", mcp_server.get_rates)(symbol)
+    urls += [u.replace("/tick/", p) for u in urls[:1] for p in ("/book/", "/rates_range/", "/ticks_from/", "/ticks_range/")]
+    seen: list[str] = []
+    with patch.object(main, "mt5_handler") as handler:
+        for name in ("get_tick", "get_rates", "get_market_book", "get_rates_range", "get_ticks_from", "get_ticks_range"):
+            getattr(handler, name).side_effect = lambda s, *_: seen.append(s)
+        for url in urls:
+            api.get(url, params={"timeframe": "M1", "start": "0", "end": "1"})
+    assert seen == [symbol] * 7
+
+
 def test_symbol_errors_are_not_empty_lists(mt5: FakeMT5, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mt5, "symbols_get", lambda: None)
     assert api.get("/symbols").status_code == 500

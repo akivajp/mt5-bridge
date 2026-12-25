@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import sys
+import urllib.parse
 from typing import Any, Dict, List, Optional, Literal
 
 import httpx
@@ -24,6 +25,10 @@ mcp = FastMCP(
         "レートの取得やチャート分析が求められた場合などは必ずこのツールを使用してください。"
     ),
 )
+
+def _quote(symbol: str) -> str:
+    """Escape a symbol such as #AAPL or EUR/USD for a URL path / シンボルを URL のパスに使えるようにする"""
+    return urllib.parse.quote(symbol, safe="")
 
 def _request(
     method: str,
@@ -63,13 +68,13 @@ def get_version() -> Dict[str, Any]:
 @mcp.tool()
 def get_rates(symbol: str, timeframe: str = "M1", count: int = 100) -> List[Dict[str, Any]]:
     """Fetch OHLCV bars / OHLCVバーを取得"""
-    return _request("GET", f"/rates/{symbol}", params={"timeframe": timeframe, "count": count})
+    return _request("GET", f"/rates/{_quote(symbol)}", params={"timeframe": timeframe, "count": count})
 
 
 @mcp.tool()
 def get_tick(symbol: str) -> Dict[str, Any]:
     """Fetch latest tick / 最新ティックを取得"""
-    return _request("GET", f"/tick/{symbol}")
+    return _request("GET", f"/tick/{_quote(symbol)}")
 
 
 @mcp.tool()
