@@ -1,0 +1,34 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # The server runs only on Windows, the client on any OS / サーバーは Windows 専用、クライアントは任意の OS で動く
+    # No terminal is needed: the tests replace MetaTrader5 / テストは MetaTrader5 を差し替えるので、端末は不要
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.1.0
+
+      - name: Run tests
+        run: uv run --locked --python ${{ matrix.python-version }} --with pytest pytest -v
+
+      - name: Smoke test for the command
+        run: uv run --locked --python ${{ matrix.python-version }} mt5-bridge --version

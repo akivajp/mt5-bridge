@@ -2,7 +2,7 @@
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, FiniteFloat, field_validator
 from typing import List, Optional
 import uvicorn
 import asyncio
@@ -12,6 +12,7 @@ import os
 import secrets
 import sys
 import json
+import re
 import urllib.parse
 from datetime import datetime, timezone
 import pandas as pd
@@ -78,6 +79,9 @@ def parse_datetime(val: str) -> int:
         # Try as a numeric timestamp first
         return int(float(val))
     except ValueError:
+        # "+" in a URL means a space, which would turn the offset +09:00 into the time 09:00 /
+        # URL の中の + は空白になる。+09:00 が 09:00 という時刻として読まれないように戻す
+        val = re.sub(r"(\d:\d\d(?:\.\d+)?) (\d\d:?\d\d)$", r"\1+\2", val)
         # Try as a datetime string using pandas for flexibility
         dt = pd.to_datetime(val)
         if dt.tzinfo is None:
@@ -87,6 +91,19 @@ def parse_datetime(val: str) -> int:
             # Convert to UTC if a timezone is provided
             dt = dt.tz_convert('UTC')
         return int(dt.timestamp())
+
+def query_datetime(val: str) -> datetime:
+    """Parse a date in a query, or answer 400 / 問い合わせの日時を読む（読めなければ 400 を返す）"""
+    try:
+        # Also fails for timestamps out of range, e.g. in milliseconds / ミリ秒の値など、範囲外の値もここで失敗する
+        return datetime.fromtimestamp(parse_datetime(val), tz=timezone.utc)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Invalid date format: {e}")
+
+def check_tick_flags(flags: str) -> None:
+    """Answer 400 for unknown tick types instead of returning all ticks / 不明な種類を ALL とみなさず 400 を返す"""
+    if flags.upper() not in ("ALL", "INFO", "TRADE"):
+        raise HTTPException(status_code=400, detail=f"flags must be ALL, INFO or TRADE: {flags}")
 
 class Rate(BaseModel):
     time: int
@@ -118,7 +135,7 @@ class HistoricalTick(BaseModel):
 
 class BookItem(BaseModel):
     """板情報のアイテムモデル"""
-    type: str              # BUY, SELL, BUY_LIMIT, SELL_LIMIT, OTHER
+    type: str              # BUY, SELL, BUY_MARKET, SELL_MARKET, OTHER
     price: float
     volume: float
     #volume_real: float
@@ -218,9 +235,12 @@ def get_version():
 
 @app.get("/symbols", response_model=List[str])
 def get_symbols():
-    return mt5_handler.get_symbols()
+    symbols = mt5_handler.get_symbols()
+    if symbols is None:
+        raise HTTPException(status_code=500, detail="Failed to get symbols")
+    return symbols
 
-@app.get("/rates/{symbol}", response_model=List[Rate])
+@app.get("/rates/{symbol:path}", response_model=List[Rate])
 def get_rates(
     symbol: str, 
     timeframe: str = Query(..., description="Timeframe (e.g., M1, H1)"), 
@@ -231,41 +251,35 @@ def get_rates(
         raise HTTPException(status_code=500, detail=f"Failed to get rates for {symbol}")
     return rates
 
-@app.get("/rates_range/{symbol}", response_model=List[Rate])
+@app.get("/rates_range/{symbol:path}", response_model=List[Rate])
 def get_rates_range(
     symbol: str,
     timeframe: str = Query(..., description="Timeframe (e.g., M1, H1)"),
     start: str = Query(..., description="Start timestamp or datetime string (UTC)"),
     end: str = Query(..., description="End timestamp or datetime string (UTC)")
 ):
-    try:
-        start_ts = parse_datetime(start)
-        end_ts = parse_datetime(end)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Invalid date format: {e}")
-
-    date_from = datetime.fromtimestamp(start_ts, tz=timezone.utc)
-    date_to = datetime.fromtimestamp(end_ts, tz=timezone.utc)
+    date_from = query_datetime(start)
+    date_to = query_datetime(end)
     rates = mt5_handler.get_rates_range(symbol, timeframe, date_from, date_to)
     if rates is None:
         raise HTTPException(status_code=500, detail=f"Failed to get rates range for {symbol}")
     return rates
 
-@app.get("/tick/{symbol}", response_model=Tick)
+@app.get("/tick/{symbol:path}", response_model=Tick)
 def get_tick(symbol: str):
     tick = mt5_handler.get_tick(symbol)
     if tick is None:
         raise HTTPException(status_code=500, detail=f"Failed to get tick for {symbol}")
     return tick
 
-@app.get("/book/{symbol}", response_model=List[BookItem])
+@app.get("/book/{symbol:path}", response_model=List[BookItem])
 def get_book(symbol: str):
     book = mt5_handler.get_market_book(symbol)
     if book is None:
         raise HTTPException(status_code=500, detail=f"Failed to get market book for {symbol}")
     return book
 
-@app.get("/ticks_from/{symbol}", response_model=List[HistoricalTick])
+@app.get("/ticks_from/{symbol:path}", response_model=List[HistoricalTick])
 def get_ticks_from(
     symbol: str,
     start: str = Query(..., description="Start timestamp or datetime string (UTC)"),
@@ -277,18 +291,14 @@ def get_ticks_from(
     
     秒スキャルピングの強化学習訓練データなどに使用。
     """
-    try:
-        start_ts = parse_datetime(start)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Invalid date format: {e}")
-    
-    date_from = datetime.fromtimestamp(start_ts, tz=timezone.utc)
+    check_tick_flags(flags)
+    date_from = query_datetime(start)
     ticks = mt5_handler.get_ticks_from(symbol, date_from, count, flags)
     if ticks is None:
         raise HTTPException(status_code=500, detail=f"Failed to get ticks from {symbol}")
     return ticks
 
-@app.get("/ticks_range/{symbol}", response_model=List[HistoricalTick])
+@app.get("/ticks_range/{symbol:path}", response_model=List[HistoricalTick])
 def get_ticks_range(
     symbol: str,
     start: str = Query(..., description="Start timestamp or datetime string (UTC)"),
@@ -301,14 +311,9 @@ def get_ticks_range(
     秒スキャルピングの強化学習訓練データなどに使用。
     注意: 大量のティックデータを取得する場合は時間がかかる可能性があります。
     """
-    try:
-        start_ts = parse_datetime(start)
-        end_ts = parse_datetime(end)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Invalid date format: {e}")
-    
-    date_from = datetime.fromtimestamp(start_ts, tz=timezone.utc)
-    date_to = datetime.fromtimestamp(end_ts, tz=timezone.utc)
+    date_from = query_datetime(start)
+    date_to = query_datetime(end)
+    check_tick_flags(flags)
     ticks = mt5_handler.get_ticks_range(symbol, date_from, date_to, flags)
     if ticks is None:
         raise HTTPException(status_code=500, detail=f"Failed to get ticks range for {symbol}")
@@ -341,18 +346,12 @@ def get_positions(
 @app.get("/history/deals", response_model=List[Deal])
 def get_history_deals(
     position: Optional[int] = Query(None, description="Position ID to filter deals by"),
-    ticket: Optional[int] = Query(None, description="Deal ticket to filter by"),
+    ticket: Optional[int] = Query(None, description="Order ticket to filter deals by"),
     start: Optional[str] = Query(None, description="Start timestamp or datetime string (UTC)"),
     end: Optional[str] = Query(None, description="End timestamp or datetime string (UTC)"),
 ):
-    try:
-        date_from = parse_datetime(start) if start else None
-        date_to = parse_datetime(end) if end else None
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Invalid date format: {e}")
-
-    dt_from = datetime.fromtimestamp(date_from, tz=timezone.utc) if date_from else None
-    dt_to = datetime.fromtimestamp(date_to, tz=timezone.utc) if date_to else None
+    dt_from = query_datetime(start) if start else None
+    dt_to = query_datetime(end) if end else None
 
     deals = mt5_handler.get_history_deals(
         position=position,
@@ -367,19 +366,28 @@ def get_history_deals(
 class OrderRequest(BaseModel):
     symbol: str
     type: str # "BUY" or "SELL"
-    volume: float
-    sl: float = 0.0
-    tp: float = 0.0
+    # NaN and infinity are valid in JSON for Python / Python の JSON は NaN や無限大も受け付けるので、ここで断る
+    volume: FiniteFloat
+    sl: FiniteFloat = 0.0
+    tp: FiniteFloat = 0.0
     comment: str = ""
     magic: int = 123456
+
+    @field_validator("type")
+    @classmethod
+    def check_type(cls, value: str) -> str:
+        """Accept BUY and SELL in any case / 大文字・小文字を問わず BUY と SELL だけを受け付ける"""
+        if value.upper() not in ("BUY", "SELL"):
+            raise ValueError("must be BUY or SELL")
+        return value.upper()
 
 class CloseRequest(BaseModel):
     ticket: int
 
 class ModifyRequest(BaseModel):
     ticket: int
-    sl: Optional[float] = None
-    tp: Optional[float] = None
+    sl: Optional[FiniteFloat] = None
+    tp: Optional[FiniteFloat] = None
     update_sl: bool = False
     update_tp: bool = False
 
@@ -397,6 +405,9 @@ def send_order(order: OrderRequest):
     if ticket is None:
         detail = error or "Failed to send order"
         raise HTTPException(status_code=500, detail=detail)
+    if error:
+        # The order is live, so this is not an error / 注文は有効なので、エラーにはしない
+        return {"status": "ok", "ticket": ticket, "warning": error}
     return {"status": "ok", "ticket": ticket}
 
 @app.post("/close")
@@ -540,7 +551,7 @@ def main():
     # History deals command
     history_deals_p = client_subs.add_parser("history_deals", help="Get historical deals (completed transactions)")
     history_deals_p.add_argument("--position", type=int, help="Filter by Position ID")
-    history_deals_p.add_argument("--ticket", type=int, help="Filter by Deal Ticket ID")
+    history_deals_p.add_argument("--ticket", type=int, help="Filter by the ticket of the order")
     history_deals_p.add_argument("--start", type=str, help="Start timestamp or datetime string (UTC)")
     history_deals_p.add_argument("--end", type=str, help="End timestamp or datetime string (UTC)")
 
@@ -653,6 +664,8 @@ def main():
             except Exception as e:
                 print(f"Error: {e}")
                 sys.exit(1)
+        if client.last_error is not None:
+            sys.exit(1)
     else:
         parser.print_help()
 

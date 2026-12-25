@@ -59,6 +59,7 @@ uv run mt5-bridge server --host 127.0.0.1 --port 8001
 主なオプション:
 - `--mt5-path "C:\Path\To\terminal64.exe"`: MT5のパスを明示的に指定して初期化
 - `--api-key KEY`: クライアントにこのキーを要求する（既定は環境変数 `MT5_BRIDGE_API_KEY` の値）
+- `--mt5-login ID --mt5-password PASSWORD --mt5-server NAME`: この口座にログインする（3つとも必要。そろっていなければ、端末で使用中の口座を使います）
 - `--no-utc`: サーバー時間をUTCに変換せず、そのまま返す（デフォルトはUTC変換有効）
 
 ### 2. クライアントの利用 (任意のプラットフォーム)
@@ -90,7 +91,7 @@ uv run mt5-bridge client --url http://192.168.1.10:8000 account
 # 保有ポジションの一覧表示 (オプション: --symbols XAUUSD,BTCUSD --magic 123456)
 uv run mt5-bridge client --url http://192.168.1.10:8000 positions
 
-# 取引履歴（約定履歴）の取得 (オプション: --position 123456 --ticket 789012 --start 2025-01-01 --end 2025-01-02)
+# 取引履歴（約定履歴）の取得。指定がなければ直近24時間 (--position 123456、--ticket 789012、--start 2025-01-01 --end 2025-01-02 のいずれかを指定可)
 uv run mt5-bridge client --url http://192.168.1.10:8000 history_deals
 
 # 指定期間のレート取得 (タイムスタンプまたは日時文字列)
@@ -114,6 +115,8 @@ uv run mt5-bridge client --url http://192.168.1.10:8000 modify 12345678 --sl 200
 
 サーバーに API キーを設定した場合は、環境変数 `MT5_BRIDGE_API_KEY` を設定するか、サブコマンドの前に `--api-key` を付けます（`mt5-bridge client --api-key KEY health`）。Python からは `BridgeClient(base_url, api_key="KEY")` のように渡します。
 
+要求が失敗すると、コマンドは終了コード 1 で終わります。Python では、一覧を返すメソッドは失敗したときにも空の一覧を返すので、データがない場合と区別するには `client.last_error` を確認してください。
+
 ### JSON API
 
 curl などの HTTP クライアントやライブラリから、API を直接呼び出すこともできます。
@@ -129,10 +132,19 @@ curl などの HTTP クライアントやライブラリから、API を直接�
 - `GET /ticks_range/{symbol}?start=2025-01-01&end=2025-01-02&flags=ALL` (**v1.5.0~**)
 - `GET /account`
 - `GET /positions?symbols=XAUUSD,BTCUSD&magic=123456` (**v1.7.0~** で `time_msc` を追加)
-- `GET /history/deals?position=123456&ticket=789012&start=2025-01-01&end=2025-01-02` (**v1.8.0~**)
+- `GET /history/deals?start=2025-01-01&end=2025-01-02`、`?position=123456`、`?ticket=789012` のいずれか (**v1.8.0~**)
 - `POST /order`
 - `POST /close`
 - `POST /modify`
+
+補足:
+- **日時**は、秒単位の UNIX タイムスタンプか日時の文字列で指定します。タイムゾーンの指定がなければ UTC とみなします。
+- **時刻の変換**: MetaTrader 5 の時刻はサーバーの現地時間です。**現在の**時差で UTC に変換するので、夏時間の切り替えをまたいだ過去の時刻は1時間ずれます。
+- **`/history/deals`** は、`position`、`ticket`（約定ではなく注文のチケット）、期間のうち、最初に指定のあるものだけを使います。`start` と `end` の片方だけを指定すると、もう片方は無制限になります。
+- **`/order`** には `{"symbol": "XAUUSD", "type": "BUY", "volume": 0.01}` を送ります。`sl`、`tp`、`comment`、`magic`（既定は `123456`）も指定できます。応答に `warning` があれば、注文は受け付けられましたが、一部しか約定していない可能性があります。送り直さずに `/positions` を確認してください。
+- **`/close`** には `{"ticket": 12345678}` を送ります。ポジションの全量を決済します。
+- **`/modify`** には `{"ticket": 12345678, "sl": 2005.0, "update_sl": true}` を送ります。`tp` と `update_tp` も同様です。`update_` のフラグが true の価格だけが変わり、`0` を指定すると取り消します。
+- 取引の要求に応答がなかった場合でも、実行されていることがあります。送り直す前に `/positions` を確認してください。
 
 ### ティックデータについて (v1.5.0~)
 

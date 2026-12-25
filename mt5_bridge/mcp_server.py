@@ -6,10 +6,18 @@ from __future__ import annotations
 
 import os
 import sys
+import urllib.parse
 from typing import Any, Dict, List, Optional, Literal
 
 import httpx
 from fastmcp import FastMCP
+
+# Also runnable as a script / スクリプトとしても実行できるようにする
+try:
+    from .client import describe_error
+except ImportError:
+    sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from mt5_bridge.client import describe_error
 
 BASE_URL = os.getenv("MT5_BRIDGE_BASE_URL", "http://localhost:8000")
 # API key of the bridge, if it requires one / ブリッジの API キー（必要な場合）
@@ -24,6 +32,10 @@ mcp = FastMCP(
         "レートの取得やチャート分析が求められた場合などは必ずこのツールを使用してください。"
     ),
 )
+
+def _quote(symbol: str) -> str:
+    """Escape a symbol such as #AAPL or EUR/USD for a URL path / シンボルを URL のパスに使えるようにする"""
+    return urllib.parse.quote(symbol, safe="")
 
 def _request(
     method: str,
@@ -45,7 +57,7 @@ def _request(
         detail = exc.response.text
         raise RuntimeError(f"MT5 Bridge error {exc.response.status_code}: {detail}") from exc
     except httpx.HTTPError as exc:
-        raise RuntimeError(f"Failed to reach MT5 Bridge: {exc}") from exc
+        raise RuntimeError(f"Failed to reach MT5 Bridge: {describe_error(exc)}") from exc
 
 
 @mcp.tool()
@@ -63,13 +75,13 @@ def get_version() -> Dict[str, Any]:
 @mcp.tool()
 def get_rates(symbol: str, timeframe: str = "M1", count: int = 100) -> List[Dict[str, Any]]:
     """Fetch OHLCV bars / OHLCVバーを取得"""
-    return _request("GET", f"/rates/{symbol}", params={"timeframe": timeframe, "count": count})
+    return _request("GET", f"/rates/{_quote(symbol)}", params={"timeframe": timeframe, "count": count})
 
 
 @mcp.tool()
 def get_tick(symbol: str) -> Dict[str, Any]:
     """Fetch latest tick / 最新ティックを取得"""
-    return _request("GET", f"/tick/{symbol}")
+    return _request("GET", f"/tick/{_quote(symbol)}")
 
 
 @mcp.tool()
@@ -106,8 +118,19 @@ def modify_position(
     update_sl: bool = False,
     update_tp: bool = False,
 ) -> Dict[str, Any]:
-    """Update SL/TP for a position / ポジションのSL/TPを更新"""
-    payload = {"ticket": ticket, "sl": sl, "tp": tp, "update_sl": update_sl, "update_tp": update_tp}
+    """Update SL/TP for a position / ポジションのSL/TPを更新
+
+    Prices that are not given stay as they are. To remove one, pass 0 /
+    指定しない価格は変わらない。取り消すときは 0 を渡す
+    """
+    # A given price was ignored if its flag was missing / フラグを付け忘れた価格が、黙って無視されないようにする
+    payload = {
+        "ticket": ticket,
+        "sl": sl,
+        "tp": tp,
+        "update_sl": update_sl or sl is not None,
+        "update_tp": update_tp or tp is not None,
+    }
     return _request("POST", "/modify", json=payload)
 
 

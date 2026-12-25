@@ -1,5 +1,7 @@
 import sys
 import logging
+import threading
+import time
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -16,7 +18,7 @@ else:
     mt5 = None
 
 import pandas as pd
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 import logging
 from typing import Optional, Dict, List, Union
 
@@ -30,6 +32,8 @@ class MT5Handler:
     # 再推定時に許容するオフセットの変動幅 (秒)。
     # サーバーのタイムゾーンが変わるのは夏時間切り替え時のみで、その幅は最大1時間。
     _MAX_OFFSET_DRIFT_SEC = 3600
+    # Pause after a refused login (seconds) / ログインを拒否された後、次に試すまでの秒数
+    _LOGIN_RETRY_SEC = 60
 
     def __init__(
         self,
@@ -49,13 +53,27 @@ class MT5Handler:
         self._server_offset_sec: Optional[int] = None
         # offsetキャッシュのTTL管理(長期間起動で古いoffsetが使われ続け、
         # 夏時間切り替えやMT5端末再接続後のサーバー時刻変動に追従できなくなる問題の対策)
-        self._offset_updated_at: Optional[datetime] = None
+        self._offset_updated_at: Optional[float] = None
+        # Symbol of the last estimate, and unconfirmed estimates (offset, server time) by symbol /
+        # 最後に推定に使ったシンボルと、シンボルごとの未確認の推定値（差、サーバー時刻）
+        self._offset_symbol: Optional[str] = None
+        self._offset_estimates: Dict[str, tuple[int, int]] = {}
         self._offset_ttl_sec: float = offset_ttl_hours * 3600.0
+        # State of a refused login / 拒否されたログインの状態
+        self._login_failed = False
+        self._login_retry_at = 0.0
+        # Tickets being closed now / 決済の処理中のチケット
+        self._closing: set[int] = set()
+        self._closing_lock = threading.Lock()
 
     def initialize(self) -> bool:
         """
         Initialize connection to MetaTrader 5 terminal.
         """
+        # Do not repeat a refused login for every request / 拒否されたログインを、要求のたびに繰り返さない
+        if self._login_failed and time.monotonic() < self._login_retry_at:
+            return False
+
         # If path is specified, use it
         init_args = {}
         if self.program_path:
@@ -81,8 +99,11 @@ class MT5Handler:
             if not authorized:
                 logger.error("failed to connect at account #%d, error code: %s", self.login, mt5.last_error())
                 self.connected = False
+                self._login_failed = True
+                self._login_retry_at = time.monotonic() + self._LOGIN_RETRY_SEC
                 return False
             logger.info("MT5 login successful")
+        self._login_failed = False
 
         logger.info("MT5 initialized successfully")
         self.connected = True
@@ -93,11 +114,13 @@ class MT5Handler:
         Check if connection is still alive using terminal_info.
         Attempt to reconnect if lost.
         """
-        if not mt5.terminal_info():
+        # After a refused login the terminal is alive, but with another account. Do not trade with it /
+        # ログインに失敗しても端末は動いていて、別の口座に接続していることがある。その口座は使わない
+        if mt5 is None or self._login_failed or not mt5.terminal_info():
             self.connected = False
             logger.warning("Connection lost. Attempting to reconnect...")
             return self.initialize()
-        
+
         self.connected = True
         return True
 
@@ -105,7 +128,8 @@ class MT5Handler:
         """
         Shutdown connection to MetaTrader 5.
         """
-        mt5.shutdown()
+        if mt5 is not None:
+            mt5.shutdown()
         self.connected = False
         logger.info("MT5 connection shutdown")
 
@@ -118,7 +142,7 @@ class MT5Handler:
         以下の2条件で明らかに不正な推定値を弾く。
 
         1. 実在するタイムゾーンの範囲 (UTC-12 ～ UTC+14) に収まっていること
-        2. 既にオフセットが確定している場合、その変動幅が1時間以内であること
+        2. 既にオフセットが分かっている場合、そこから1時間を超えて小さくならないこと
 
         Args:
             offset_sec: 推定されたオフセット (秒)
@@ -128,21 +152,30 @@ class MT5Handler:
         """
         if not (self._MIN_OFFSET_SEC <= offset_sec <= self._MAX_OFFSET_SEC):
             return False
+        # An old tick can only make the estimate too small, so a larger value is always better /
+        # 古いティックは推定値を小さくするだけなので、前より大きい値は常に正しいほうに近い
         if self._server_offset_sec is not None:
-            if abs(offset_sec - self._server_offset_sec) > self._MAX_OFFSET_DRIFT_SEC:
+            if self._server_offset_sec - offset_sec > self._MAX_OFFSET_DRIFT_SEC:
                 return False
         return True
+
+    @staticmethod
+    def _utc_now() -> float:
+        """Current time as a unix timestamp / 現在時刻（UNIX タイムスタンプ）"""
+        return time.time()
+
+    def _offset_is_fresh(self) -> bool:
+        """Whether a confirmed offset is still within its TTL / 確かな推定値が有効期限内か"""
+        return self._offset_updated_at is not None and self._utc_now() - self._offset_updated_at < self._offset_ttl_sec
 
     def _update_server_offset(self, symbol: str):
         """
         Estimate server timezone offset relative to UTC using the given symbol's tick time.
         Offset = ServerTime - UTC.
         """
-        if self._server_offset_sec is not None and self._offset_updated_at is not None:
-            # TTL内ならキャッシュ使用。TTL超過で再計算(古いoffsetの永続キャッシュ問題を回避)。
-            if datetime.now(timezone.utc) - self._offset_updated_at < timedelta(seconds=self._offset_ttl_sec):
-                return
-            logger.info("Server timezone offset cache expired (TTL=%ds), recalculating...", int(self._offset_ttl_sec))
+        # TTL内ならキャッシュ使用。TTL超過で再計算(古いoffsetの永続キャッシュ問題を回避)。
+        if self._offset_is_fresh():
+            return
 
         # Ensure symbol is selected to get fresh tick
         if not mt5.symbol_select(symbol, True):
@@ -164,17 +197,28 @@ class MT5Handler:
                 return
 
         # Use simple utc timestamp
-        utc_ts = datetime.now(timezone.utc).timestamp()
+        utc_ts = self._utc_now()
         
         diff = server_ts - utc_ts
         # Round to nearest 15 minutes (900s) to handle latency and candle close lag
         rounded_diff = int(round(diff / 900) * 900)
 
+        # The estimate is reliable once a newer tick of the same symbol gives the same value. While the
+        # market is closed the tick does not advance /
+        # 同じシンボルの新しいティックでも同じ値になれば、確かな推定とみなす。休場中はティックが進まない
+        previous = self._offset_estimates.get(symbol)
+        repeated = previous is not None and previous[0] == rounded_diff
+        confirmed = repeated and server_ts > previous[1]
+        if not repeated:
+            self._offset_estimates[symbol] = (rounded_diff, server_ts)
+
         # 市場クローズ中の誤推定を採用しないよう妥当性を検証する。
         # 棄却時は _offset_updated_at を更新しないため、次回呼び出しで再試行され、
         # 市場再開後は速やかに正しいオフセットへ復帰する。
         if not self._is_plausible_offset(rounded_diff):
-            if self._server_offset_sec is None:
+            if repeated:
+                pass  # Already logged / 同じ値の警告を繰り返さない
+            elif self._server_offset_sec is None:
                 logger.error(
                     f"Implausible server timezone offset {rounded_diff}s discarded "
                     f"(using {symbol}, raw_diff={diff:.1f}s); market may be closed. "
@@ -188,9 +232,21 @@ class MT5Handler:
                 )
             return
 
+        # A smaller value is either the end of daylight saving (exactly one hour) or an old tick, for
+        # example in the daily break. Wait until it is confirmed /
+        # 前より小さい値は、夏時間の終わり（ちょうど1時間）か、日次の休場などで止まったティックによるもの
+        drift = 0 if self._server_offset_sec is None else rounded_diff - self._server_offset_sec
+        if drift < 0 and not (confirmed and drift == -self._MAX_OFFSET_DRIFT_SEC):
+            return
+
+        if self._server_offset_sec != rounded_diff:
+            logger.info(f"Server timezone offset estimated: {rounded_diff}s (using {symbol}, raw_diff={diff:.1f}s)")
         self._server_offset_sec = rounded_diff
-        self._offset_updated_at = datetime.now(timezone.utc)
-        logger.info(f"Server timezone offset estimated: {self._server_offset_sec}s (using {symbol}, raw_diff={diff:.1f}s)")
+        self._offset_symbol = symbol
+        # Until it is confirmed, estimate again on the next call / 確かになるまでは、次の呼び出しでも推定する
+        if confirmed:
+            self._offset_updated_at = utc_ts
+            self._offset_estimates.clear()
 
     def _apply_time_correction(self, ts: int) -> int:
         """Convert server timestamp to UTC if use_utc is True."""
@@ -258,7 +314,7 @@ class MT5Handler:
         # Copy rates from current time backwards
         rates = mt5.copy_rates_from_pos(symbol, mt5_tf, 0, num_bars)
         
-        if self.use_utc and self._server_offset_sec is None:
+        if self.use_utc:
             self._update_server_offset(symbol)
         
         if rates is None:
@@ -319,7 +375,7 @@ class MT5Handler:
 
         # copy_rates_range はサーバー時間を受け取ることを期待するため、
         # UTC -> ServerTime の逆変換を適用する
-        if self.use_utc and self._server_offset_sec is None:
+        if self.use_utc:
             self._update_server_offset(symbol)
         
         offset = self._server_offset_sec or 0
@@ -360,7 +416,7 @@ class MT5Handler:
             logger.error(f"Failed to get tick for {symbol}")
             return None
             
-        if self.use_utc and self._server_offset_sec is None:
+        if self.use_utc:
             self._update_server_offset(symbol)
 
         return {
@@ -407,7 +463,7 @@ class MT5Handler:
         mt5_flags = flag_map.get(flags.upper(), mt5.COPY_TICKS_ALL)
         
         # UTC -> ServerTime の逆変換を適用
-        if self.use_utc and self._server_offset_sec is None:
+        if self.use_utc:
             self._update_server_offset(symbol)
         
         offset = self._server_offset_sec or 0
@@ -470,7 +526,7 @@ class MT5Handler:
         mt5_flags = flag_map.get(flags.upper(), mt5.COPY_TICKS_ALL)
         
         # UTC -> ServerTime の逆変換を適用
-        if self.use_utc and self._server_offset_sec is None:
+        if self.use_utc:
             self._update_server_offset(symbol)
         
         offset = self._server_offset_sec or 0
@@ -527,6 +583,18 @@ class MT5Handler:
             "server": str(account_info.server)
         }
 
+    def _find_positions(self, **filters: int) -> Optional[tuple]:
+        """
+        Call positions_get(); None only on a real error.
+
+        「ポジションなし」と「取得の失敗」を区別する。失敗を空の一覧にすると、呼び出し側が
+        ポジションが無いと思って重ねて注文してしまう。
+        """
+        positions = mt5.positions_get(**filters)
+        if positions is None and mt5.last_error()[0] in (mt5.RES_S_OK, mt5.RES_E_NOT_FOUND):
+            return ()
+        return positions
+
     def get_positions(
         self,
         symbols: Optional[List[str]] = None,
@@ -546,10 +614,16 @@ class MT5Handler:
             if not self.initialize():
                 return None
                 
-        positions = mt5.positions_get()
+        positions = self._find_positions()
         if positions is None:
-            return []
-            
+            logger.error(f"Failed to get positions: {mt5.last_error()}")
+            return None
+
+        # Without this, the times stay in server time until some price is requested /
+        # 価格の要求が一度も無いうちは、時刻がサーバー時刻のまま返ってしまう
+        if self.use_utc and positions:
+            self._update_server_offset(positions[0].symbol)
+
         result = []
         for pos in positions:
             # magic number フィルタ
@@ -589,16 +663,22 @@ class MT5Handler:
         date_to: Optional[datetime] = None,
     ) -> Optional[List[Dict]]:
         """
-        Get historical deals (completed transactions) with filters.
+        Get historical deals (completed transactions).
+
+        Only the first of `position`, `ticket` (of the order, not of the deal) and the period
+        is used / position、ticket（約定ではなく注文のチケット）、期間のうち、最初に指定のあるものだけを使う
         """
         if not self.connected:
             if not self.initialize():
                 return None
 
         # Determine timezone offset
-        if self.use_utc and self._server_offset_sec is None:
-            symbols = mt5.symbols_get()
-            if symbols and len(symbols) > 0:
+        if self.use_utc and not self._offset_is_fresh():
+            # Listing all symbols is slow, so prefer the one used before / 全シンボルの取得は遅いので、前に使ったものを優先する
+            symbols = None if self._offset_symbol else mt5.symbols_get()
+            if self._offset_symbol:
+                self._update_server_offset(self._offset_symbol)
+            elif symbols and len(symbols) > 0:
                 self._update_server_offset(symbols[0].name)
             else:
                 self._update_server_offset("XAUUSDz")
@@ -607,18 +687,17 @@ class MT5Handler:
             deals = mt5.history_deals_get(position=position)
         elif ticket is not None:
             deals = mt5.history_deals_get(ticket=ticket)
-        elif date_from is not None and date_to is not None:
-            offset = self._server_offset_sec or 0
-            server_from = datetime.fromtimestamp(date_from.timestamp() + offset, tz=timezone.utc)
-            server_to = datetime.fromtimestamp(date_to.timestamp() + offset, tz=timezone.utc)
-            deals = mt5.history_deals_get(server_from, server_to)
         else:
-            # Default to last 24 hours
-            import datetime as dt
             offset = self._server_offset_sec or 0
-            now_ts = datetime.now(timezone.utc).timestamp()
-            server_from = datetime.fromtimestamp(now_ts - 86400 + offset, tz=timezone.utc)
-            server_to = datetime.fromtimestamp(now_ts + offset, tz=timezone.utc)
+            # An open end means "until now" or "from the beginning"; without both, the last 24 hours /
+            # 片方だけの指定は「現在まで」「最初から」、両方とも無ければ直近24時間
+            to_ts = date_to.timestamp() if date_to is not None else datetime.now(timezone.utc).timestamp()
+            if date_from is not None:
+                from_ts = date_from.timestamp()
+            else:
+                from_ts = 0 if date_to is not None else to_ts - 86400
+            server_from = datetime.fromtimestamp(max(from_ts + offset, 0), tz=timezone.utc)
+            server_to = datetime.fromtimestamp(max(to_ts + offset, 0), tz=timezone.utc)
             deals = mt5.history_deals_get(server_from, server_to)
 
         if deals is None:
@@ -669,8 +748,14 @@ class MT5Handler:
             comment: Order comment.
             
         Returns:
-            Order ticket if successful, None otherwise.
+            (ticket, None) if filled, (ticket, warning) if accepted but not confirmed as
+            fully filled, (None, error) if failed.
         """
+        # Anything but BUY used to become a SELL order / BUY 以外の文字列を、売り注文として扱わない
+        order_type = order_type.upper()
+        if order_type not in ("BUY", "SELL"):
+            return None, f"Order type must be BUY or SELL: {order_type!r}"
+
         if not self.connected:
             if not self.initialize():
                 message = "MT5 に接続できませんでした"
@@ -729,6 +814,15 @@ class MT5Handler:
             if result.retcode == mt5.TRADE_RETCODE_DONE:
                 logger.info(f"Order sent successfully: {result.order} (filling={filling_label})")
                 return result.order, None
+            # Accepted, though not (yet) filled in full. Reporting a failure would invite a second order /
+            # 一部だけの約定や受付済みの注文は、もう有効になっている。失敗と返すと、再試行で二重の注文になる
+            if result.retcode in (mt5.TRADE_RETCODE_DONE_PARTIAL, mt5.TRADE_RETCODE_PLACED):
+                warning = (
+                    f"Order accepted but not confirmed as fully filled ({result.retcode} {result.comment}, "
+                    f"filled volume={result.volume} of {volume}); check the positions"
+                )
+                logger.warning("Order %s: %s", result.order, warning)
+                return result.order, warning
             last_error = f"filling={filling_label} {result.retcode} で失敗: {result.comment}"
             logger.warning("Order send failed: %s", last_error)
 
@@ -745,13 +839,29 @@ class MT5Handler:
         Close an existing position.
         Returns: (success, message)
         """
+        # Requests run in parallel threads. Two closes of one position must not both be sent /
+        # 要求は並行して処理されるので、同じポジションの決済を二重に送らない
+        with self._closing_lock:
+            if ticket in self._closing:
+                return False, f"Position {ticket} is already being closed"
+            self._closing.add(ticket)
+        try:
+            return self._close_position(ticket)
+        finally:
+            with self._closing_lock:
+                self._closing.discard(ticket)
+
+    def _close_position(self, ticket: int) -> tuple[bool, str]:
+        """Send the closing order / 決済の注文を送る"""
         if not self.connected:
             if not self.initialize():
                 return False, "Failed to connect to MT5"
                 
         # Get position details to know volume and symbol
-        positions = mt5.positions_get(ticket=ticket)
-        if positions is None or len(positions) == 0:
+        positions = self._find_positions(ticket=ticket)
+        if positions is None:
+            return False, f"Failed to look up position {ticket}: {mt5.last_error()}"
+        if len(positions) == 0:
             logger.error(f"Position {ticket} not found")
             return False, f"Position {ticket} not found"
             
@@ -802,10 +912,20 @@ class MT5Handler:
                 error_code = mt5.last_error()
                 last_error = f"order_send returned None with filling={filling_label} (error={error_code})"
                 logger.error(last_error)
-                continue
+                # The first request may have been executed. On a netting account, a second one would
+                # open the opposite position / 届いていた場合に送り直すと、ネッティング口座では反対のポジションが建つ
+                break
             if result.retcode == mt5.TRADE_RETCODE_DONE:
                 logger.info("Position %s closed successfully (filling=%s)", ticket, filling_label)
                 return True, "Success"
+            if result.retcode in (mt5.TRADE_RETCODE_DONE_PARTIAL, mt5.TRADE_RETCODE_PLACED):
+                last_error = (
+                    f"Close order accepted but not confirmed as fully filled ({result.retcode} {result.comment}, "
+                    f"filled volume={result.volume} of {volume}); the position may be still open, "
+                    "so check the positions before retrying"
+                )
+                logger.warning("Position %s: %s", ticket, last_error)
+                break
             last_error = f"filling={filling_label} {result.retcode} で失敗: {result.comment}"
             logger.warning("Close position failed: %s", last_error)
 
@@ -828,8 +948,10 @@ class MT5Handler:
             if not self.initialize():
                 return False, "Failed to connect to MT5"
 
-        positions = mt5.positions_get(ticket=ticket)
-        if positions is None or len(positions) == 0:
+        positions = self._find_positions(ticket=ticket)
+        if positions is None:
+            return False, f"Failed to look up position {ticket}: {mt5.last_error()}"
+        if len(positions) == 0:
             logger.error(f"Position {ticket} not found")
             return False, f"Position {ticket} not found"
 
@@ -900,8 +1022,8 @@ class MT5Handler:
             result.append({
                 "type": "BUY" if item.type == mt5.BOOK_TYPE_BUY else 
                         "SELL" if item.type == mt5.BOOK_TYPE_SELL else 
-                        "BUY_LIMIT" if item.type == mt5.BOOK_TYPE_BUY_LIMIT else
-                        "SELL_LIMIT" if item.type == mt5.BOOK_TYPE_SELL_LIMIT else "OTHER",
+                        "BUY_MARKET" if item.type == mt5.BOOK_TYPE_BUY_MARKET else
+                        "SELL_MARKET" if item.type == mt5.BOOK_TYPE_SELL_MARKET else "OTHER",
                 "price": float(item.price),
                 "volume": float(item.volume),
                 #"volume_real": float(item.volume_real)
@@ -910,12 +1032,14 @@ class MT5Handler:
         
         return result
 
-    def get_symbols(self) -> List[str]:
-        """Get list of all available symbols in the terminal."""
+    def get_symbols(self) -> Optional[List[str]]:
+        """Get list of all available symbols in the terminal, or None if failed."""
         if not self.connected:
-            self.initialize()
-        
+            if not self.initialize():
+                return None
+
         symbols = mt5.symbols_get()
         if symbols is None:
-            return []
+            logger.error(f"Failed to get symbols: {mt5.last_error()}")
+            return None
         return [s.name for s in symbols]
