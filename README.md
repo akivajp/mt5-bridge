@@ -61,7 +61,8 @@ uv run mt5-bridge server --host 127.0.0.1 --port 8001
 Additional options:
 - `--mt5-path "C:\Path\To\terminal64.exe"`: proper initialization
 - `--api-key KEY`: Require this key from every client (default: the `MT5_BRIDGE_API_KEY` environment variable)
-- `--mt5-login ID --mt5-password PASSWORD --mt5-server NAME`: Log in to this account (all three are needed; otherwise the terminal's current account is used)
+- `--mt5-login ID --mt5-password PASSWORD --mt5-server NAME`: Use this account. Without the password or the server name, the ones saved in the terminal are used. If the login fails, all requests to the terminal fail, and no other account is used. Without `--mt5-login`, the account that is open in the terminal is used.
+  - Changed after 1.9.0: unless all three were given, they were ignored without a warning. To keep using the open account, remove them.
 - `--no-utc`: Disable Server Time -> UTC conversion
 
 ### 2. Use the Client (Any Platform)

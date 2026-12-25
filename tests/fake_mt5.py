@@ -48,6 +48,9 @@ class FakeMT5:
         self.positions: Optional[tuple[Any, ...]] = ()
         self.login_ok = True
         self.logins = 0
+        self.login_args: dict[str, Any] = {}
+        # Account that is open in the terminal / 端末で開いている口座
+        self.account = SimpleNamespace(login=999, server="Other")
         self.offset = 3 * 3600
         # Server time of the latest tick; None means "now" / 最新ティックの時刻（None なら現在）
         self.tick_time: Optional[int] = None
@@ -69,8 +72,12 @@ class FakeMT5:
     def initialize(self, **_: Any) -> bool:
         return True
 
-    def login(self, **_: Any) -> bool:
+    def account_info(self) -> SimpleNamespace:
+        return self.account
+
+    def login(self, **kwargs: Any) -> bool:
         self.logins += 1
+        self.login_args = kwargs
         return self.login_ok
 
     def terminal_info(self) -> object:
