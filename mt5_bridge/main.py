@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, FiniteFloat, field_validator
 from typing import List, Optional
@@ -73,8 +75,33 @@ async def check_access(request: Request, call_next):
             return JSONResponse({"detail": "Requests from other websites are not allowed"}, status_code=403)
     return await call_next(request)
 
+@app.exception_handler(RequestValidationError)
+async def refuse_invalid_request(request: Request, exc: RequestValidationError):
+    """Answer 422 even if the request contains NaN, which JSON cannot repeat / NaN を含む要求にも 500 ではなく 422 を返す"""
+    try:
+        return await request_validation_exception_handler(request, exc)
+    except ValueError:
+        errors = [{key: error[key] for key in ("type", "loc", "msg")} for error in exc.errors()]
+        return JSONResponse({"detail": errors}, status_code=422)
+
+# Most bars or ticks in one answer; all of them are held in memory / 1回の応答の最大の件数（全件をメモリーに載せるため）
+MAX_COUNT = 1_000_000
+
+TIMEFRAMES = ("M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1", "MN1")
+
+def looks_like_date(val: str) -> bool:
+    """Whether digits are a year, month, day or minute rather than a timestamp, e.g. 20240101.
+
+    As timestamps, they would be in 1970 or after the year 8000 / タイムスタンプとしては 1970 年か 8000 年以降になる値
+    """
+    return val.isascii() and val.isdigit() and len(val) in (4, 6, 8, 12) and 1970 <= int(val[:4]) < 2100
+
 def parse_datetime(val: str) -> int:
     """Parse a string as a unix timestamp or a datetime string."""
+    val = val.strip()
+    if looks_like_date(val):
+        # Neither guess is safe, so ask / どちらの意味か決めつけず、書き直してもらう
+        raise ValueError(f"{val} would be read as a unix timestamp in seconds; write dates as YYYY-MM-DD")
     try:
         # Try as a numeric timestamp first
         return int(float(val))
@@ -99,6 +126,17 @@ def query_datetime(val: str) -> datetime:
         return datetime.fromtimestamp(parse_datetime(val), tz=timezone.utc)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Invalid date format: {e}")
+
+def check_timeframe(timeframe: str) -> None:
+    """Answer 400 for unknown timeframes / 不明な時間足には 400 を返す"""
+    if timeframe not in TIMEFRAMES:
+        raise HTTPException(status_code=400, detail=f"timeframe must be one of {', '.join(TIMEFRAMES)}: {timeframe}")
+
+def failure(detail: str) -> HTTPException:
+    """The error for a failed handler call, with a status that fits the reason / 失敗の理由に合ったステータスのエラーを作る"""
+    status = mt5_handler.take_failure_status()
+    reason = {404: "unknown symbol", 503: "no connection to the MT5 terminal"}.get(status)
+    return HTTPException(status_code=status, detail=f"{detail}: {reason}" if reason else detail)
 
 def check_tick_flags(flags: str) -> None:
     """Answer 400 for unknown tick types instead of returning all ticks / 不明な種類を ALL とみなさず 400 を返す"""
@@ -237,18 +275,19 @@ def get_version():
 def get_symbols():
     symbols = mt5_handler.get_symbols()
     if symbols is None:
-        raise HTTPException(status_code=500, detail="Failed to get symbols")
+        raise failure("Failed to get symbols")
     return symbols
 
 @app.get("/rates/{symbol:path}", response_model=List[Rate])
 def get_rates(
     symbol: str, 
     timeframe: str = Query(..., description="Timeframe (e.g., M1, H1)"), 
-    count: int = Query(1000, description="Number of bars")
+    count: int = Query(1000, ge=1, le=MAX_COUNT, description="Number of bars")
 ):
+    check_timeframe(timeframe)
     rates = mt5_handler.get_rates(symbol, timeframe, count)
     if rates is None:
-        raise HTTPException(status_code=500, detail=f"Failed to get rates for {symbol}")
+        raise failure(f"Failed to get rates for {symbol}")
     return rates
 
 @app.get("/rates_range/{symbol:path}", response_model=List[Rate])
@@ -260,30 +299,31 @@ def get_rates_range(
 ):
     date_from = query_datetime(start)
     date_to = query_datetime(end)
+    check_timeframe(timeframe)
     rates = mt5_handler.get_rates_range(symbol, timeframe, date_from, date_to)
     if rates is None:
-        raise HTTPException(status_code=500, detail=f"Failed to get rates range for {symbol}")
+        raise failure(f"Failed to get rates range for {symbol}")
     return rates
 
 @app.get("/tick/{symbol:path}", response_model=Tick)
 def get_tick(symbol: str):
     tick = mt5_handler.get_tick(symbol)
     if tick is None:
-        raise HTTPException(status_code=500, detail=f"Failed to get tick for {symbol}")
+        raise failure(f"Failed to get tick for {symbol}")
     return tick
 
 @app.get("/book/{symbol:path}", response_model=List[BookItem])
 def get_book(symbol: str):
     book = mt5_handler.get_market_book(symbol)
     if book is None:
-        raise HTTPException(status_code=500, detail=f"Failed to get market book for {symbol}")
+        raise failure(f"Failed to get market book for {symbol}")
     return book
 
 @app.get("/ticks_from/{symbol:path}", response_model=List[HistoricalTick])
 def get_ticks_from(
     symbol: str,
     start: str = Query(..., description="Start timestamp or datetime string (UTC)"),
-    count: int = Query(1000, description="Number of ticks to retrieve"),
+    count: int = Query(1000, ge=1, le=MAX_COUNT, description="Number of ticks to retrieve"),
     flags: str = Query("ALL", description="Tick type: ALL, INFO (bid/ask changes), TRADE (last/volume changes)")
 ):
     """
@@ -295,7 +335,7 @@ def get_ticks_from(
     date_from = query_datetime(start)
     ticks = mt5_handler.get_ticks_from(symbol, date_from, count, flags)
     if ticks is None:
-        raise HTTPException(status_code=500, detail=f"Failed to get ticks from {symbol}")
+        raise failure(f"Failed to get ticks from {symbol}")
     return ticks
 
 @app.get("/ticks_range/{symbol:path}", response_model=List[HistoricalTick])
@@ -316,14 +356,14 @@ def get_ticks_range(
     check_tick_flags(flags)
     ticks = mt5_handler.get_ticks_range(symbol, date_from, date_to, flags)
     if ticks is None:
-        raise HTTPException(status_code=500, detail=f"Failed to get ticks range for {symbol}")
+        raise failure(f"Failed to get ticks range for {symbol}")
     return ticks
 
 @app.get("/account", response_model=Account)
 def get_account():
     account = mt5_handler.get_account_info()
     if account is None:
-        raise HTTPException(status_code=500, detail="Failed to get account info")
+        raise failure("Failed to get account info")
     return account
 
 @app.get("/positions", response_model=List[Position])
@@ -340,7 +380,7 @@ def get_positions(
     
     positions = mt5_handler.get_positions(symbols=symbol_list, magic=magic)
     if positions is None:
-        raise HTTPException(status_code=500, detail="Failed to get positions")
+        raise failure("Failed to get positions")
     return positions
 
 @app.get("/history/deals", response_model=List[Deal])
@@ -360,7 +400,7 @@ def get_history_deals(
         date_to=dt_to
     )
     if deals is None:
-        raise HTTPException(status_code=500, detail="Failed to get historical deals")
+        raise failure("Failed to get historical deals")
     return deals
 
 class OrderRequest(BaseModel):
@@ -404,7 +444,7 @@ def send_order(order: OrderRequest):
     )
     if ticket is None:
         detail = error or "Failed to send order"
-        raise HTTPException(status_code=500, detail=detail)
+        raise HTTPException(status_code=mt5_handler.take_failure_status(), detail=detail)
     if error:
         # The order is live, so this is not an error / 注文は有効なので、エラーにはしない
         return {"status": "ok", "ticket": ticket, "warning": error}
@@ -414,7 +454,7 @@ def send_order(order: OrderRequest):
 def close_position(req: CloseRequest):
     success, message = mt5_handler.close_position(req.ticket)
     if not success:
-        raise HTTPException(status_code=500, detail=f"Failed to close position: {message}")
+        raise HTTPException(status_code=mt5_handler.take_failure_status(), detail=f"Failed to close position: {message}")
     return {"status": "ok"}
 
 @app.post("/modify")
@@ -427,7 +467,7 @@ def modify_position(req: ModifyRequest):
         req.update_tp,
     )
     if not success:
-        raise HTTPException(status_code=500, detail=f"Failed to modify position: {message}")
+        raise HTTPException(status_code=mt5_handler.take_failure_status(), detail=f"Failed to modify position: {message}")
     return {"status": "ok"}
 
 def main():
