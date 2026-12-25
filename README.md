@@ -61,6 +61,7 @@ uv run mt5-bridge server --host 127.0.0.1 --port 8001
 Additional options:
 - `--mt5-path "C:\Path\To\terminal64.exe"`: proper initialization
 - `--api-key KEY`: Require this key from every client (default: the `MT5_BRIDGE_API_KEY` environment variable)
+- `--mt5-login ID --mt5-password PASSWORD --mt5-server NAME`: Log in to this account (all three are needed; otherwise the terminal's current account is used)
 - `--no-utc`: Disable Server Time -> UTC conversion
 
 ### 2. Use the Client (Any Platform)
@@ -101,7 +102,7 @@ uv run mt5-bridge client --url http://192.168.1.10:8000 account
 # List open positions (optional filters: --symbols XAUUSD,BTCUSD --magic 123456)
 uv run mt5-bridge client --url http://192.168.1.10:8000 positions
 
-# Get historical deals (optional filters: --position 123456 --ticket 789012 --start 2026-01-01 --end 2026-01-02)
+# Get historical deals of the last 24 hours (or one of: --position 123456, --ticket 789012, --start 2026-01-01 --end 2026-01-02)
 uv run mt5-bridge client --url http://192.168.1.10:8000 history_deals
 
 # Send order
@@ -115,6 +116,8 @@ uv run mt5-bridge client --url http://192.168.1.10:8000 modify 12345678 --sl 200
 ```
 
 If the server requires a key, set `MT5_BRIDGE_API_KEY`, or pass `--api-key` before the subcommand (`mt5-bridge client --api-key KEY health`). In Python, use `BridgeClient(base_url, api_key="KEY")`.
+
+If a request fails, the command exits with 1. In Python, the methods that return a list return an empty one on failure, so check `client.last_error` to tell a failure from "no data".
 
 ### JSON API
 
@@ -131,10 +134,19 @@ You can also access the API directly via generic HTTP clients (curl, Postman, sp
 - `GET /ticks_range/{symbol}?start=2026-01-01&end=2026-01-02&flags=ALL` (**v1.5.0+**)
 - `GET /account`
 - `GET /positions?symbols=XAUUSD,BTCUSD&magic=123456` (**v1.7.0+** now includes `time_msc`)
-- `GET /history/deals?position=123456&ticket=789012&start=2026-01-01&end=2026-01-02` (**v1.8.0+**)
+- `GET /history/deals?start=2026-01-01&end=2026-01-02`, `?position=123456` or `?ticket=789012` (**v1.8.0+**)
 - `POST /order`
 - `POST /close`
 - `POST /modify`
+
+Notes:
+- **Dates** are unix timestamps in seconds or date strings, in UTC unless they contain a time zone.
+- **Time conversion**: MetaTrader 5 uses the server's local time. The bridge converts it with the server's *current* offset, so times from the other side of a daylight saving change are off by one hour.
+- **`/history/deals`** uses only the first one given of `position`, `ticket` (the ticket of the order, not of the deal) and the period. If only `start` or `end` is given, the period is open on the other side.
+- **`/order`** takes `{"symbol": "XAUUSD", "type": "BUY", "volume": 0.01}` and optionally `sl`, `tp`, `comment` and `magic` (default: `123456`). If the response has a `warning`, the order was accepted but may be filled only in part. Do not send it again; check `/positions`.
+- **`/close`** takes `{"ticket": 12345678}` and closes the whole position.
+- **`/modify`** takes `{"ticket": 12345678, "sl": 2005.0, "update_sl": true}`, and the same with `tp` and `update_tp`. Only prices whose `update_` flag is true are changed; `0` removes one.
+- If a trade request gets no answer, it may still have been executed. Check `/positions` before you retry.
 
 ### Historical Tick Data (v1.5.0+)
 
