@@ -531,6 +531,18 @@ class MT5Handler:
             "server": str(account_info.server)
         }
 
+    def _find_positions(self, **filters: int) -> Optional[tuple]:
+        """
+        Call positions_get(); None only on a real error.
+
+        「ポジションなし」と「取得の失敗」を区別する。失敗を空の一覧にすると、呼び出し側が
+        ポジションが無いと思って重ねて注文してしまう。
+        """
+        positions = mt5.positions_get(**filters)
+        if positions is None and mt5.last_error()[0] in (mt5.RES_S_OK, mt5.RES_E_NOT_FOUND):
+            return ()
+        return positions
+
     def get_positions(
         self,
         symbols: Optional[List[str]] = None,
@@ -550,10 +562,11 @@ class MT5Handler:
             if not self.initialize():
                 return None
                 
-        positions = mt5.positions_get()
+        positions = self._find_positions()
         if positions is None:
-            return []
-            
+            logger.error(f"Failed to get positions: {mt5.last_error()}")
+            return None
+
         result = []
         for pos in positions:
             # magic number フィルタ
@@ -783,8 +796,10 @@ class MT5Handler:
                 return False, "Failed to connect to MT5"
                 
         # Get position details to know volume and symbol
-        positions = mt5.positions_get(ticket=ticket)
-        if positions is None or len(positions) == 0:
+        positions = self._find_positions(ticket=ticket)
+        if positions is None:
+            return False, f"Failed to look up position {ticket}: {mt5.last_error()}"
+        if len(positions) == 0:
             logger.error(f"Position {ticket} not found")
             return False, f"Position {ticket} not found"
             
@@ -871,8 +886,10 @@ class MT5Handler:
             if not self.initialize():
                 return False, "Failed to connect to MT5"
 
-        positions = mt5.positions_get(ticket=ticket)
-        if positions is None or len(positions) == 0:
+        positions = self._find_positions(ticket=ticket)
+        if positions is None:
+            return False, f"Failed to look up position {ticket}: {mt5.last_error()}"
+        if len(positions) == 0:
             logger.error(f"Position {ticket} not found")
             return False, f"Position {ticket} not found"
 
@@ -953,12 +970,14 @@ class MT5Handler:
         
         return result
 
-    def get_symbols(self) -> List[str]:
-        """Get list of all available symbols in the terminal."""
+    def get_symbols(self) -> Optional[List[str]]:
+        """Get list of all available symbols in the terminal, or None if failed."""
         if not self.connected:
-            self.initialize()
-        
+            if not self.initialize():
+                return None
+
         symbols = mt5.symbols_get()
         if symbols is None:
-            return []
+            logger.error(f"Failed to get symbols: {mt5.last_error()}")
+            return None
         return [s.name for s in symbols]

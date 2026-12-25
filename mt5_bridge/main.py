@@ -218,7 +218,10 @@ def get_version():
 
 @app.get("/symbols", response_model=List[str])
 def get_symbols():
-    return mt5_handler.get_symbols()
+    symbols = mt5_handler.get_symbols()
+    if symbols is None:
+        raise HTTPException(status_code=500, detail="Failed to get symbols")
+    return symbols
 
 @app.get("/rates/{symbol}", response_model=List[Rate])
 def get_rates(

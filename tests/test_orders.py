@@ -106,3 +106,22 @@ def test_simultaneous_closes_send_one_order(mt5: FakeMT5, monkeypatch: pytest.Mo
     assert len(mt5.requests) == 1
     # The ticket is released afterwards / 終わった後は、また決済できる
     assert main.mt5_handler.close_position(5)[0] is True
+
+
+def test_position_errors_are_not_empty_lists(mt5: FakeMT5) -> None:
+    """取得の失敗を「ポジションなし」と返すと、呼び出し側が重ねて注文する。"""
+    assert api.get("/positions").json() == []
+    mt5.positions = None
+    assert api.get("/positions").json() == []  # last_error is "Success" / エラーではない
+    mt5.error = (-10004, "No IPC connection")
+    assert api.get("/positions").status_code == 500
+    for path, body in (("/close", {}), ("/modify", {"update_sl": True})):
+        response = api.post(path, json={"ticket": 5, **body})
+        assert response.status_code == 500 and "No IPC connection" in response.text
+
+
+def test_modify_keeps_the_other_price(mt5: FakeMT5) -> None:
+    mt5.positions = (mt5.position(),)
+    assert api.post("/modify", json={"ticket": 5, "sl": 1.7, "update_sl": True}).status_code == 200
+    assert api.post("/modify", json={"ticket": 5, "tp": 0, "update_tp": True}).status_code == 200
+    assert [(r["sl"], r["tp"]) for r in mt5.requests] == [(1.7, 2.5), (1.5, 0.0)]
