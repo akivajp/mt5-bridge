@@ -118,8 +118,19 @@ def modify_position(
     update_sl: bool = False,
     update_tp: bool = False,
 ) -> Dict[str, Any]:
-    """Update SL/TP for a position / ポジションのSL/TPを更新"""
-    payload = {"ticket": ticket, "sl": sl, "tp": tp, "update_sl": update_sl, "update_tp": update_tp}
+    """Update SL/TP for a position / ポジションのSL/TPを更新
+
+    Prices that are not given stay as they are. To remove one, pass 0 /
+    指定しない価格は変わらない。取り消すときは 0 を渡す
+    """
+    # A given price was ignored if its flag was missing / フラグを付け忘れた価格が、黙って無視されないようにする
+    payload = {
+        "ticket": ticket,
+        "sl": sl,
+        "tp": tp,
+        "update_sl": update_sl or sl is not None,
+        "update_tp": update_tp or tp is not None,
+    }
     return _request("POST", "/modify", json=payload)
 
 

@@ -105,3 +105,14 @@ def test_order_that_was_not_sent(answer: Any) -> None:
     with pytest.raises(RuntimeError) as error:
         mcp_server._request("POST", "/order", json={})
     assert "may have been executed" not in str(error.value)
+
+
+def test_mcp_modify_applies_the_given_prices(monkeypatch: pytest.MonkeyPatch) -> None:
+    """渡した SL・TP が、フラグの付け忘れで無視されない。"""
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr(mcp_server, "_request", lambda *_, json: sent.append(json))
+    modify = getattr(mcp_server.modify_position, "fn", mcp_server.modify_position)
+    modify(1, sl=2.0, tp=3.0, update_sl=True)
+    modify(1, sl=2.0)
+    modify(1, update_tp=True)
+    assert [(s["update_sl"], s["update_tp"]) for s in sent] == [(True, True), (True, False), (False, True)]
