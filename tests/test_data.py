@@ -41,6 +41,13 @@ def test_time_zone_with_an_unescaped_plus() -> None:
     assert parse_datetime("2026-01-01 10:00 0900") == expected
 
 
+@pytest.mark.parametrize("path", ["ticks_from/X?start=0", "ticks_range/X?start=0&end=1"])
+def test_unknown_tick_flags(mt5: FakeMT5, path: str) -> None:
+    """綴りを誤った種類を、黙って ALL として扱わない。"""
+    response = api.get(f"/{path}&flags=TRADES")
+    assert response.status_code == 400 and "TRADES" in response.text
+
+
 def test_symbol_errors_are_not_empty_lists(mt5: FakeMT5, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mt5, "symbols_get", lambda: None)
     assert api.get("/symbols").status_code == 500

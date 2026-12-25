@@ -100,6 +100,11 @@ def query_datetime(val: str) -> datetime:
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Invalid date format: {e}")
 
+def check_tick_flags(flags: str) -> None:
+    """Answer 400 for unknown tick types instead of returning all ticks / 不明な種類を ALL とみなさず 400 を返す"""
+    if flags.upper() not in ("ALL", "INFO", "TRADE"):
+        raise HTTPException(status_code=400, detail=f"flags must be ALL, INFO or TRADE: {flags}")
+
 class Rate(BaseModel):
     time: int
     open: float
@@ -286,6 +291,7 @@ def get_ticks_from(
     
     秒スキャルピングの強化学習訓練データなどに使用。
     """
+    check_tick_flags(flags)
     date_from = query_datetime(start)
     ticks = mt5_handler.get_ticks_from(symbol, date_from, count, flags)
     if ticks is None:
@@ -307,6 +313,7 @@ def get_ticks_range(
     """
     date_from = query_datetime(start)
     date_to = query_datetime(end)
+    check_tick_flags(flags)
     ticks = mt5_handler.get_ticks_range(symbol, date_from, date_to, flags)
     if ticks is None:
         raise HTTPException(status_code=500, detail=f"Failed to get ticks range for {symbol}")
