@@ -2,7 +2,7 @@
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, FiniteFloat, field_validator
 from typing import List, Optional
 import uvicorn
 import asyncio
@@ -367,19 +367,28 @@ def get_history_deals(
 class OrderRequest(BaseModel):
     symbol: str
     type: str # "BUY" or "SELL"
-    volume: float
-    sl: float = 0.0
-    tp: float = 0.0
+    # NaN and infinity are valid in JSON for Python / Python の JSON は NaN や無限大も受け付けるので、ここで断る
+    volume: FiniteFloat
+    sl: FiniteFloat = 0.0
+    tp: FiniteFloat = 0.0
     comment: str = ""
     magic: int = 123456
+
+    @field_validator("type")
+    @classmethod
+    def check_type(cls, value: str) -> str:
+        """Accept BUY and SELL in any case / 大文字・小文字を問わず BUY と SELL だけを受け付ける"""
+        if value.upper() not in ("BUY", "SELL"):
+            raise ValueError("must be BUY or SELL")
+        return value.upper()
 
 class CloseRequest(BaseModel):
     ticket: int
 
 class ModifyRequest(BaseModel):
     ticket: int
-    sl: Optional[float] = None
-    tp: Optional[float] = None
+    sl: Optional[FiniteFloat] = None
+    tp: Optional[FiniteFloat] = None
     update_sl: bool = False
     update_tp: bool = False
 

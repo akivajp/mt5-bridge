@@ -671,6 +671,11 @@ class MT5Handler:
         Returns:
             Order ticket if successful, None otherwise.
         """
+        # Anything but BUY used to become a SELL order / BUY 以外の文字列を、売り注文として扱わない
+        order_type = order_type.upper()
+        if order_type not in ("BUY", "SELL"):
+            return None, f"Order type must be BUY or SELL: {order_type!r}"
+
         if not self.connected:
             if not self.initialize():
                 message = "MT5 に接続できませんでした"
