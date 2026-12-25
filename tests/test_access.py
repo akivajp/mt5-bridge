@@ -1,6 +1,8 @@
 """API への要求を受け付ける条件（API キー・別サイトからの操作の拒否）のテスト"""
 
+import runpy
 import sys
+from pathlib import Path
 from typing import Any, Iterator
 from unittest.mock import MagicMock, patch
 
@@ -90,7 +92,8 @@ def test_client_sends_the_key(get: MagicMock, post: MagicMock) -> None:
 
 @pytest.mark.parametrize(
     "options, warned",
-    [([], True), (["--api-key", ""], True), (["--api-key", "k3y"], False), (["--host", "127.0.0.1"], False)],
+    [([], False), (["--host", "0.0.0.0"], True), (["--host", "0.0.0.0", "--api-key", ""], True),
+     (["--api-key", "k3y"], False), (["--host", "127.0.0.1"], False)],
 )
 def test_warns_when_anyone_could_trade(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], options: list[str], warned: bool,
@@ -104,3 +107,42 @@ def test_warns_when_anyone_could_trade(
     main.main()
     run.assert_called_once()
     assert ("without an API key" in capsys.readouterr().err) is warned
+
+
+@pytest.mark.parametrize(
+    "options, key, host",
+    [
+        ([], None, "127.0.0.1"),
+        (["--api-key", ""], None, "127.0.0.1"),
+        ([], "k3y", "0.0.0.0"),
+        (["--api-key", "k3y"], None, "0.0.0.0"),
+        (["--host", "0.0.0.0"], None, "0.0.0.0"),
+        (["--host", "127.0.0.1"], "k3y", "127.0.0.1"),
+    ],
+)
+def test_default_host(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], options: list[str], key: str | None, host: str,
+) -> None:
+    """キーも --host も無いときだけ、このマシンからの接続に限り、そのことを知らせる。"""
+    run: Any = MagicMock()
+    monkeypatch.delenv("MT5_BRIDGE_API_KEY", raising=False)
+    if key:
+        monkeypatch.setenv("MT5_BRIDGE_API_KEY", key)
+    monkeypatch.setattr(main, "api_key", None)
+    monkeypatch.setattr(main.uvicorn, "run", run)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "argv", ["mt5-bridge", "server", *options])
+    main.main()
+    assert run.call_args.kwargs["host"] == host
+    notice = key is None and "--host" not in options and "k3y" not in options
+    assert ("--host 0.0.0.0" in capsys.readouterr().err) is notice
+
+
+@pytest.mark.parametrize("options, host", [([], "127.0.0.1"), (["--host", "0.0.0.0"], "0.0.0.0")])
+def test_mcp_default_host(monkeypatch: pytest.MonkeyPatch, options: list[str], host: str) -> None:
+    """MCP サーバーには認証が無いので、既定ではこのマシンからの接続だけを受け付ける。"""
+    run: Any = MagicMock()
+    monkeypatch.setattr("fastmcp.FastMCP.run", run)
+    monkeypatch.setattr(sys, "argv", ["mcp_server.py", "--http", *options])
+    runpy.run_path(str(Path(main.__file__).with_name("mcp_server.py")), run_name="__main__")
+    assert run.call_args.kwargs["host"] == host
