@@ -89,14 +89,18 @@ class MT5Handler:
             self.connected = False
             return False
             
-        # If login credentials are provided, try to login
-        if self.login and self.password and self.server:
-            authorized = mt5.login(
-                login=self.login,
-                password=self.password,
-                server=self.server
-            )
-            if not authorized:
+        # A requested account is always used, or trading is refused. A missing password or server must not
+        # silently mean "whatever account is open" /
+        # 口座の指定があれば必ずその口座を使い、使えなければ接続しない。パスワードやサーバー名が無くても、
+        # 端末で開いている別の口座を黙って使うことはしない
+        if self.login is not None and not self._uses_requested_account():
+            credentials = {"login": self.login}
+            # Without them, the terminal uses the ones it has saved / 省くと、端末に保存されたものが使われる
+            if self.password:
+                credentials["password"] = self.password
+            if self.server:
+                credentials["server"] = self.server
+            if not mt5.login(**credentials):
                 logger.error("failed to connect at account #%d, error code: %s", self.login, mt5.last_error())
                 self.connected = False
                 self._login_failed = True
@@ -108,6 +112,20 @@ class MT5Handler:
         logger.info("MT5 initialized successfully")
         self.connected = True
         return True
+
+    def _uses_requested_account(self) -> bool:
+        """
+        Whether a login without a password is unnecessary, because the terminal already uses the account.
+
+        パスワードが保存されていない端末でも、すでに指定の口座を開いていればそのまま使えるようにする。
+        パスワードの指定があるときは、これまでどおり必ずログインする。
+        """
+        if self.password:
+            return False
+        account = mt5.account_info()
+        if account is None or account.login != self.login:
+            return False
+        return not self.server or account.server == self.server
 
     def check_connection(self) -> bool:
         """

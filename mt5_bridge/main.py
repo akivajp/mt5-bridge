@@ -460,9 +460,9 @@ def main():
         help="Port to listen on (default: 8000)",
     )
     server_parser.add_argument("--mt5-path", default=None, help="Path to MT5 executable")
-    server_parser.add_argument("--mt5-login", type=int, default=None, help="MT5 Login ID")
-    server_parser.add_argument("--mt5-password", default=None, help="MT5 Password")
-    server_parser.add_argument("--mt5-server", default=None, help="MT5 Server Name")
+    server_parser.add_argument("--mt5-login", type=int, default=None, help="MT5 Login ID (default: the account that is open in the terminal)")
+    server_parser.add_argument("--mt5-password", default=None, help="MT5 Password (default: the one saved in the terminal)")
+    server_parser.add_argument("--mt5-server", default=None, help="MT5 Server Name (default: the one saved in the terminal)")
     server_parser.add_argument(
         "--api-key",
         default=os.getenv("MT5_BRIDGE_API_KEY"),
@@ -562,10 +562,14 @@ def main():
             print("Error: Server functionality is only supported on Windows.")
             sys.exit(1)
 
+        # These alone do not select an account, so they would be ignored / 口座の番号が無いと使い道が無く、無視されてしまう
+        if args.mt5_login is None and (args.mt5_password or args.mt5_server):
+            server_parser.error("--mt5-password and --mt5-server need --mt5-login")
+
         # Configure MT5 handler with CLI args
         if args.mt5_path:
             mt5_handler.program_path = args.mt5_path
-        if args.mt5_login:
+        if args.mt5_login is not None:
             mt5_handler.login = args.mt5_login
         if args.mt5_password:
             mt5_handler.password = args.mt5_password

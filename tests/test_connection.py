@@ -1,5 +1,7 @@
 """Connection to the terminal / 端末との接続"""
 
+import sys
+
 import pytest
 
 from fake_mt5 import FakeMT5
@@ -33,3 +35,48 @@ def test_without_the_package(monkeypatch: pytest.MonkeyPatch) -> None:
     assert handler.check_connection() is False
     assert handler.get_symbols() is None
     handler.shutdown()
+
+
+@pytest.mark.parametrize("given", [{}, {"server": "Broker"}, {"password": "pw"}, {"password": "pw", "server": "Broker"}])
+def test_requested_account_is_used_or_nothing(mt5: FakeMT5, given: dict[str, str]) -> None:
+    """パスワードやサーバー名が無くても、端末で開いている別の口座で黙って取引しない。"""
+    handler = main.mt5_handler
+    handler.login = 111
+    handler.password, handler.server = given.get("password"), given.get("server")
+    mt5.login_ok = False
+    assert handler.send_order("XAUUSD", "BUY", 0.1)[0] is None
+    assert handler.check_connection() is False
+    assert mt5.requests == []
+    # Missing values are left to the terminal / 無い値は渡さず、端末に保存されたものに任せる
+    assert mt5.login_args == {"login": 111, **given}
+    mt5.login_ok, handler._login_retry_at = True, 0.0
+    assert handler.send_order("XAUUSD", "BUY", 0.1) == (77, None)
+
+
+def test_account_that_is_already_open(mt5: FakeMT5) -> None:
+    """指定の口座がすでに開いていれば、パスワードが保存されていなくても使える。"""
+    handler = main.mt5_handler
+    handler.login = 999
+    mt5.login_ok = False
+    assert handler.initialize() is True and mt5.logins == 0
+    # The same number at another broker is another account / 番号が同じでも、サーバーが違えば別の口座
+    handler.server = "Broker"
+    assert handler.initialize() is False
+
+
+def test_open_account_without_a_login(mt5: FakeMT5) -> None:
+    """口座の指定が無ければ、これまでどおり端末で開いている口座を使う。"""
+    assert main.mt5_handler.initialize() is True and mt5.logins == 0
+
+
+@pytest.mark.parametrize("options", [["--mt5-password", "pw"], ["--mt5-server", "Broker"]])
+def test_credentials_without_a_login(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], options: list[str],
+) -> None:
+    """口座の番号を付け忘れた起動を、黙って続けない。"""
+    monkeypatch.setattr(main.uvicorn, "run", lambda *_, **__: pytest.fail("started"))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "argv", ["mt5-bridge", "server", *options])
+    with pytest.raises(SystemExit) as error:
+        main.main()
+    assert error.value.code == 2 and "--mt5-login" in capsys.readouterr().err
