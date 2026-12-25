@@ -664,6 +664,8 @@ def main():
             except Exception as e:
                 print(f"Error: {e}")
                 sys.exit(1)
+        if client.last_error is not None:
+            sys.exit(1)
     else:
         parser.print_help()
 

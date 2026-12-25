@@ -12,6 +12,13 @@ from typing import Any, Dict, List, Optional, Literal
 import httpx
 from fastmcp import FastMCP
 
+# Also runnable as a script / スクリプトとしても実行できるようにする
+try:
+    from .client import describe_error
+except ImportError:
+    sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from mt5_bridge.client import describe_error
+
 BASE_URL = os.getenv("MT5_BRIDGE_BASE_URL", "http://localhost:8000")
 # API key of the bridge, if it requires one / ブリッジの API キー（必要な場合）
 API_KEY = os.getenv("MT5_BRIDGE_API_KEY")
@@ -50,7 +57,7 @@ def _request(
         detail = exc.response.text
         raise RuntimeError(f"MT5 Bridge error {exc.response.status_code}: {detail}") from exc
     except httpx.HTTPError as exc:
-        raise RuntimeError(f"Failed to reach MT5 Bridge: {exc}") from exc
+        raise RuntimeError(f"Failed to reach MT5 Bridge: {describe_error(exc)}") from exc
 
 
 @mcp.tool()
