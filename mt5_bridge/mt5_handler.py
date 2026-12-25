@@ -20,7 +20,7 @@ else:
 import pandas as pd
 from datetime import datetime, timezone
 import logging
-from typing import Optional, Dict, List, Union
+from typing import Any, Optional, Dict, List, Union
 
 
 
@@ -32,6 +32,10 @@ class MT5Handler:
     # 再推定時に許容するオフセットの変動幅 (秒)。
     # サーバーのタイムゾーンが変わるのは夏時間切り替え時のみで、その幅は最大1時間。
     _MAX_OFFSET_DRIFT_SEC = 3600
+    # Codes from here down mean that the terminal did not answer (RES_E_INTERNAL_*) / これ以下のコードは端末との通信の失敗
+    _RES_E_INTERNAL = -10000
+    # Refusals caused by the values of the request: invalid volume, invalid stops / 数量・SL/TP の指定の誤りによる拒否
+    _INVALID_VALUE_RETCODES = (10014, 10016)
     # Pause after a refused login (seconds) / ログインを拒否された後、次に試すまでの秒数
     _LOGIN_RETRY_SEC = 60
 
@@ -62,14 +66,54 @@ class MT5Handler:
         # State of a refused login / 拒否されたログインの状態
         self._login_failed = False
         self._login_retry_at = 0.0
+        # HTTP status for the latest failure in this thread; each request runs in one thread /
+        # このスレッドで直近に起きた失敗の HTTP ステータス（1つの要求は1つのスレッドで処理される）
+        self._failure = threading.local()
         # Tickets being closed now / 決済の処理中のチケット
         self._closing: set[int] = set()
         self._closing_lock = threading.Lock()
+
+    def take_failure_status(self) -> int:
+        """
+        Return and clear the HTTP status that describes the latest failure (default: 500).
+
+        失敗を None や False で返す各メソッドの戻り値を変えずに、理由を API に伝える。503 は、端末に
+        接続できず、注文も送っていないときだけに使う（送った注文の結果が不明なときは 500 のまま）。
+        """
+        status = getattr(self._failure, "status", 500)
+        self._failure.status = 500
+        return status
+
+    def _note_failed_call(self, symbol: Optional[str] = None) -> None:
+        """Find out why a call that only reads data failed / データを読むだけの呼び出しが失敗した理由を調べる"""
+        if mt5.last_error()[0] <= self._RES_E_INTERNAL:
+            self._failure.status = 503
+        elif symbol is not None and mt5.symbol_info(symbol) is None:
+            # Without a connection, no symbol is found either / 接続が切れたときも、シンボルは見つからない
+            self._failure.status = 503 if mt5.last_error()[0] <= self._RES_E_INTERNAL else 404
+
+    def _send(self, request: Dict[str, Any]) -> Any:
+        """
+        Send an order; from here on, the failure may no longer be reported as "not sent".
+
+        前に記録された理由（接続なしの 503 など）が残っていると、結果の分からない注文が「送っていない」と
+        伝わり、再試行で二重の取引になる。送る直前に必ず消す。
+        """
+        self._failure.status = 500
+        return mt5.order_send(request)
 
     def initialize(self) -> bool:
         """
         Initialize connection to MetaTrader 5 terminal.
         """
+        self._failure.status = 503
+        if not self._initialize():
+            return False
+        self._failure.status = 500
+        return True
+
+    def _initialize(self) -> bool:
+        """Connect and log in / 接続してログインする"""
         # Do not repeat a refused login for every request / 拒否されたログインを、要求のたびに繰り返さない
         if self._login_failed and time.monotonic() < self._login_retry_at:
             return False
@@ -319,6 +363,7 @@ class MT5Handler:
         
         if rates is None:
             logger.error(f"Failed to get rates for {symbol}")
+            self._note_failed_call(symbol)
             return None
             
         # Convert to list of dicts (handling numpy types)
@@ -386,6 +431,7 @@ class MT5Handler:
         
         if rates is None:
             logger.error(f"Failed to get rates range for {symbol} ({mt5.last_error()})")
+            self._note_failed_call(symbol)
             return None
             
         result = []
@@ -414,6 +460,7 @@ class MT5Handler:
         tick = mt5.symbol_info_tick(symbol)
         if tick is None:
             logger.error(f"Failed to get tick for {symbol}")
+            self._note_failed_call(symbol)
             return None
             
         if self.use_utc:
@@ -473,6 +520,7 @@ class MT5Handler:
         
         if ticks is None:
             logger.error(f"Failed to get ticks from {symbol}: {mt5.last_error()}")
+            self._note_failed_call(symbol)
             return None
         
         if len(ticks) == 0:
@@ -537,6 +585,7 @@ class MT5Handler:
         
         if ticks is None:
             logger.error(f"Failed to get ticks range for {symbol}: {mt5.last_error()}")
+            self._note_failed_call(symbol)
             return None
         
         if len(ticks) == 0:
@@ -569,6 +618,7 @@ class MT5Handler:
         account_info = mt5.account_info()
         if account_info is None:
             logger.error(f"Failed to get account info: {mt5.last_error()}")
+            self._note_failed_call()
             return None
             
         return {
@@ -617,6 +667,7 @@ class MT5Handler:
         positions = self._find_positions()
         if positions is None:
             logger.error(f"Failed to get positions: {mt5.last_error()}")
+            self._note_failed_call()
             return None
 
         # Without this, the times stay in server time until some price is requested /
@@ -702,6 +753,7 @@ class MT5Handler:
 
         if deals is None:
             logger.error(f"Failed to get history deals: {mt5.last_error()}")
+            self._note_failed_call()
             return None
 
         result = []
@@ -804,7 +856,7 @@ class MT5Handler:
             if filling is not None:
                 request["type_filling"] = filling
             filling_label = "default" if filling is None else str(filling)
-            result = mt5.order_send(request)
+            result = self._send(request)
             if result is None:
                 # result=None は通信/端末側の問題の可能性が高く、filling を変えても改善しないことが多い
                 error_code = mt5.last_error()
@@ -825,6 +877,8 @@ class MT5Handler:
                 return result.order, warning
             last_error = f"filling={filling_label} {result.retcode} で失敗: {result.comment}"
             logger.warning("Order send failed: %s", last_error)
+            if int(result.retcode) in self._INVALID_VALUE_RETCODES:
+                self._failure.status = 400
 
             # filling 起因の失敗（Unsupported/Invalid filling）のときだけ次の filling を試す。
             # それ以外（例: Invalid stops）は即座に中断して返す。
@@ -843,6 +897,7 @@ class MT5Handler:
         # 要求は並行して処理されるので、同じポジションの決済を二重に送らない
         with self._closing_lock:
             if ticket in self._closing:
+                self._failure.status = 409
                 return False, f"Position {ticket} is already being closed"
             self._closing.add(ticket)
         try:
@@ -860,9 +915,12 @@ class MT5Handler:
         # Get position details to know volume and symbol
         positions = self._find_positions(ticket=ticket)
         if positions is None:
-            return False, f"Failed to look up position {ticket}: {mt5.last_error()}"
+            message = f"Failed to look up position {ticket}: {mt5.last_error()}"
+            self._note_failed_call()
+            return False, message
         if len(positions) == 0:
             logger.error(f"Position {ticket} not found")
+            self._failure.status = 404
             return False, f"Position {ticket} not found"
             
         pos = positions[0]
@@ -907,7 +965,7 @@ class MT5Handler:
             if filling is not None:
                 request["type_filling"] = filling
             filling_label = "default" if filling is None else str(filling)
-            result = mt5.order_send(request)
+            result = self._send(request)
             if result is None:
                 error_code = mt5.last_error()
                 last_error = f"order_send returned None with filling={filling_label} (error={error_code})"
@@ -942,6 +1000,7 @@ class MT5Handler:
         """Adjust stop loss / take profit for an existing position."""
 
         if not update_sl and not update_tp:
+            self._failure.status = 400
             return False, "Nothing to update"
 
         if not self.connected:
@@ -950,9 +1009,12 @@ class MT5Handler:
 
         positions = self._find_positions(ticket=ticket)
         if positions is None:
-            return False, f"Failed to look up position {ticket}: {mt5.last_error()}"
+            message = f"Failed to look up position {ticket}: {mt5.last_error()}"
+            self._note_failed_call()
+            return False, message
         if len(positions) == 0:
             logger.error(f"Position {ticket} not found")
+            self._failure.status = 404
             return False, f"Position {ticket} not found"
 
         pos = positions[0]
@@ -979,7 +1041,7 @@ class MT5Handler:
             "tp": tp_value,
         }
 
-        result = mt5.order_send(request)
+        result = self._send(request)
         if result is None:
             logger.error("Modify position failed: result is None")
             return False, "order_send returned None"
@@ -987,6 +1049,8 @@ class MT5Handler:
         if result.retcode != mt5.TRADE_RETCODE_DONE:
             error_msg = f"{result.comment} ({result.retcode})"
             logger.error(f"Modify position failed: {error_msg}")
+            if int(result.retcode) in self._INVALID_VALUE_RETCODES:
+                self._failure.status = 400
             return False, error_msg
 
         logger.info(f"Protection updated for ticket {ticket}")
@@ -1004,11 +1068,13 @@ class MT5Handler:
         # Ensure symbol is selected
         if not mt5.symbol_select(symbol, True):
             logger.error(f"Failed to select symbol {symbol}")
+            self._note_failed_call(symbol)
             return None
 
         # Subscribe to market book (must be done to use MarketBookGet)
         if not mt5.market_book_add(symbol):
             logger.error(f"Failed to subscribe to market book for {symbol}: {mt5.last_error()}")
+            self._note_failed_call(symbol)
             return None
 
         # Retrieve the book
@@ -1041,5 +1107,6 @@ class MT5Handler:
         symbols = mt5.symbols_get()
         if symbols is None:
             logger.error(f"Failed to get symbols: {mt5.last_error()}")
+            self._note_failed_call()
             return None
         return [s.name for s in symbols]

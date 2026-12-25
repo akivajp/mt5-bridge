@@ -82,6 +82,9 @@ class FakeMT5:
     def symbol_select(self, *_: Any) -> bool:
         return True
 
+    def symbol_info(self, symbol: str) -> Optional[SimpleNamespace]:
+        return SimpleNamespace(name=symbol) if symbol == "XAUUSD" else None
+
     def symbols_get(self) -> Optional[tuple[Any, ...]]:
         return (SimpleNamespace(name="XAUUSD"),)
 

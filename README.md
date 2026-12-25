@@ -147,6 +147,15 @@ Notes:
 - **`/close`** takes `{"ticket": 12345678}` and closes the whole position.
 - **`/modify`** takes `{"ticket": 12345678, "sl": 2005.0, "update_sl": true}`, and the same with `tp` and `update_tp`. Only prices whose `update_` flag is true are changed; `0` removes one.
 - If a trade request gets no answer, it may still have been executed. Check `/positions` before you retry.
+- Dates without separators, such as `20260101` or `2026`, are refused because they could also be timestamps.
+- **`count`** can be 1 to 1,000,000. For more, request several periods with `/rates_range` or `/ticks_range`.
+- **Errors** have a JSON body with a `detail`:
+  - `400` or `422`: a wrong value, such as an unknown timeframe, an unreadable date, or a volume, SL or TP that the trade server calls invalid
+  - `404`: unknown symbol, or no such position
+  - `409`: the position is already being closed
+  - `503`: no connection to the terminal. No trade was sent
+  - `500`: anything else, including refusals such as "market closed", and trades whose result is unknown
+  - Changed after 1.9.0: all of these used to be `500`, except for `422` and unreadable dates.
 
 ### Historical Tick Data (v1.5.0+)
 
