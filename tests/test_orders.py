@@ -38,8 +38,8 @@ def test_unknown_side_is_refused(mt5: FakeMT5, side: str) -> None:
 def test_not_a_number_is_refused(mt5: FakeMT5, path: str, value: str) -> None:
     mt5.positions = (mt5.position(),)
     body = f'{{"symbol": "XAUUSD", "type": "BUY", "volume": 0.1, "ticket": 5, "update_sl": true, "sl": {value}}}'
-    # FastAPI cannot echo NaN back in a 422, so it may be a 500 / NaN は 422 の応答に書けず 500 になることがある
-    assert api.post(path, content=body, headers={"content-type": "application/json"}).status_code in (422, 500)
+    response = api.post(path, content=body, headers={"content-type": "application/json"})
+    assert response.status_code == 422 and response.json()["detail"][0]["loc"][0] == "body"
     assert mt5.requests == []
 
 
@@ -60,7 +60,7 @@ def test_order_retries_only_filling_errors(mt5: FakeMT5) -> None:
     assert [r.get("type_filling") for r in mt5.requests] == [None, mt5.ORDER_FILLING_IOC]
     mt5.requests.clear()
     mt5.results = [mt5.result(10016, "Invalid stops")]
-    assert order().status_code == 500
+    assert order().status_code == 400
     assert len(mt5.requests) == 1
 
 
@@ -114,10 +114,10 @@ def test_position_errors_are_not_empty_lists(mt5: FakeMT5) -> None:
     mt5.positions = None
     assert api.get("/positions").json() == []  # last_error is "Success" / エラーではない
     mt5.error = (-10004, "No IPC connection")
-    assert api.get("/positions").status_code == 500
+    assert api.get("/positions").status_code == 503
     for path, body in (("/close", {}), ("/modify", {"update_sl": True})):
         response = api.post(path, json={"ticket": 5, **body})
-        assert response.status_code == 500 and "No IPC connection" in response.text
+        assert response.status_code == 503 and "No IPC connection" in response.text
 
 
 def test_modify_keeps_the_other_price(mt5: FakeMT5) -> None:
