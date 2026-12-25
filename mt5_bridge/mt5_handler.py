@@ -18,7 +18,7 @@ else:
     mt5 = None
 
 import pandas as pd
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 import logging
 from typing import Optional, Dict, List, Union
 
@@ -53,7 +53,11 @@ class MT5Handler:
         self._server_offset_sec: Optional[int] = None
         # offsetキャッシュのTTL管理(長期間起動で古いoffsetが使われ続け、
         # 夏時間切り替えやMT5端末再接続後のサーバー時刻変動に追従できなくなる問題の対策)
-        self._offset_updated_at: Optional[datetime] = None
+        self._offset_updated_at: Optional[float] = None
+        # Symbol of the last estimate, and unconfirmed estimates (offset, server time) by symbol /
+        # 最後に推定に使ったシンボルと、シンボルごとの未確認の推定値（差、サーバー時刻）
+        self._offset_symbol: Optional[str] = None
+        self._offset_estimates: Dict[str, tuple[int, int]] = {}
         self._offset_ttl_sec: float = offset_ttl_hours * 3600.0
         # State of a refused login / 拒否されたログインの状態
         self._login_failed = False
@@ -138,7 +142,7 @@ class MT5Handler:
         以下の2条件で明らかに不正な推定値を弾く。
 
         1. 実在するタイムゾーンの範囲 (UTC-12 ～ UTC+14) に収まっていること
-        2. 既にオフセットが確定している場合、その変動幅が1時間以内であること
+        2. 既にオフセットが分かっている場合、そこから1時間を超えて小さくならないこと
 
         Args:
             offset_sec: 推定されたオフセット (秒)
@@ -148,21 +152,30 @@ class MT5Handler:
         """
         if not (self._MIN_OFFSET_SEC <= offset_sec <= self._MAX_OFFSET_SEC):
             return False
+        # An old tick can only make the estimate too small, so a larger value is always better /
+        # 古いティックは推定値を小さくするだけなので、前より大きい値は常に正しいほうに近い
         if self._server_offset_sec is not None:
-            if abs(offset_sec - self._server_offset_sec) > self._MAX_OFFSET_DRIFT_SEC:
+            if self._server_offset_sec - offset_sec > self._MAX_OFFSET_DRIFT_SEC:
                 return False
         return True
+
+    @staticmethod
+    def _utc_now() -> float:
+        """Current time as a unix timestamp / 現在時刻（UNIX タイムスタンプ）"""
+        return time.time()
+
+    def _offset_is_fresh(self) -> bool:
+        """Whether a confirmed offset is still within its TTL / 確かな推定値が有効期限内か"""
+        return self._offset_updated_at is not None and self._utc_now() - self._offset_updated_at < self._offset_ttl_sec
 
     def _update_server_offset(self, symbol: str):
         """
         Estimate server timezone offset relative to UTC using the given symbol's tick time.
         Offset = ServerTime - UTC.
         """
-        if self._server_offset_sec is not None and self._offset_updated_at is not None:
-            # TTL内ならキャッシュ使用。TTL超過で再計算(古いoffsetの永続キャッシュ問題を回避)。
-            if datetime.now(timezone.utc) - self._offset_updated_at < timedelta(seconds=self._offset_ttl_sec):
-                return
-            logger.info("Server timezone offset cache expired (TTL=%ds), recalculating...", int(self._offset_ttl_sec))
+        # TTL内ならキャッシュ使用。TTL超過で再計算(古いoffsetの永続キャッシュ問題を回避)。
+        if self._offset_is_fresh():
+            return
 
         # Ensure symbol is selected to get fresh tick
         if not mt5.symbol_select(symbol, True):
@@ -184,17 +197,28 @@ class MT5Handler:
                 return
 
         # Use simple utc timestamp
-        utc_ts = datetime.now(timezone.utc).timestamp()
+        utc_ts = self._utc_now()
         
         diff = server_ts - utc_ts
         # Round to nearest 15 minutes (900s) to handle latency and candle close lag
         rounded_diff = int(round(diff / 900) * 900)
 
+        # The estimate is reliable once a newer tick of the same symbol gives the same value. While the
+        # market is closed the tick does not advance /
+        # 同じシンボルの新しいティックでも同じ値になれば、確かな推定とみなす。休場中はティックが進まない
+        previous = self._offset_estimates.get(symbol)
+        repeated = previous is not None and previous[0] == rounded_diff
+        confirmed = repeated and server_ts > previous[1]
+        if not repeated:
+            self._offset_estimates[symbol] = (rounded_diff, server_ts)
+
         # 市場クローズ中の誤推定を採用しないよう妥当性を検証する。
         # 棄却時は _offset_updated_at を更新しないため、次回呼び出しで再試行され、
         # 市場再開後は速やかに正しいオフセットへ復帰する。
         if not self._is_plausible_offset(rounded_diff):
-            if self._server_offset_sec is None:
+            if repeated:
+                pass  # Already logged / 同じ値の警告を繰り返さない
+            elif self._server_offset_sec is None:
                 logger.error(
                     f"Implausible server timezone offset {rounded_diff}s discarded "
                     f"(using {symbol}, raw_diff={diff:.1f}s); market may be closed. "
@@ -208,9 +232,21 @@ class MT5Handler:
                 )
             return
 
+        # A smaller value is either the end of daylight saving (exactly one hour) or an old tick, for
+        # example in the daily break. Wait until it is confirmed /
+        # 前より小さい値は、夏時間の終わり（ちょうど1時間）か、日次の休場などで止まったティックによるもの
+        drift = 0 if self._server_offset_sec is None else rounded_diff - self._server_offset_sec
+        if drift < 0 and not (confirmed and drift == -self._MAX_OFFSET_DRIFT_SEC):
+            return
+
+        if self._server_offset_sec != rounded_diff:
+            logger.info(f"Server timezone offset estimated: {rounded_diff}s (using {symbol}, raw_diff={diff:.1f}s)")
         self._server_offset_sec = rounded_diff
-        self._offset_updated_at = datetime.now(timezone.utc)
-        logger.info(f"Server timezone offset estimated: {self._server_offset_sec}s (using {symbol}, raw_diff={diff:.1f}s)")
+        self._offset_symbol = symbol
+        # Until it is confirmed, estimate again on the next call / 確かになるまでは、次の呼び出しでも推定する
+        if confirmed:
+            self._offset_updated_at = utc_ts
+            self._offset_estimates.clear()
 
     def _apply_time_correction(self, ts: int) -> int:
         """Convert server timestamp to UTC if use_utc is True."""
@@ -278,7 +314,7 @@ class MT5Handler:
         # Copy rates from current time backwards
         rates = mt5.copy_rates_from_pos(symbol, mt5_tf, 0, num_bars)
         
-        if self.use_utc and self._server_offset_sec is None:
+        if self.use_utc:
             self._update_server_offset(symbol)
         
         if rates is None:
@@ -339,7 +375,7 @@ class MT5Handler:
 
         # copy_rates_range はサーバー時間を受け取ることを期待するため、
         # UTC -> ServerTime の逆変換を適用する
-        if self.use_utc and self._server_offset_sec is None:
+        if self.use_utc:
             self._update_server_offset(symbol)
         
         offset = self._server_offset_sec or 0
@@ -380,7 +416,7 @@ class MT5Handler:
             logger.error(f"Failed to get tick for {symbol}")
             return None
             
-        if self.use_utc and self._server_offset_sec is None:
+        if self.use_utc:
             self._update_server_offset(symbol)
 
         return {
@@ -427,7 +463,7 @@ class MT5Handler:
         mt5_flags = flag_map.get(flags.upper(), mt5.COPY_TICKS_ALL)
         
         # UTC -> ServerTime の逆変換を適用
-        if self.use_utc and self._server_offset_sec is None:
+        if self.use_utc:
             self._update_server_offset(symbol)
         
         offset = self._server_offset_sec or 0
@@ -490,7 +526,7 @@ class MT5Handler:
         mt5_flags = flag_map.get(flags.upper(), mt5.COPY_TICKS_ALL)
         
         # UTC -> ServerTime の逆変換を適用
-        if self.use_utc and self._server_offset_sec is None:
+        if self.use_utc:
             self._update_server_offset(symbol)
         
         offset = self._server_offset_sec or 0
@@ -583,6 +619,11 @@ class MT5Handler:
             logger.error(f"Failed to get positions: {mt5.last_error()}")
             return None
 
+        # Without this, the times stay in server time until some price is requested /
+        # 価格の要求が一度も無いうちは、時刻がサーバー時刻のまま返ってしまう
+        if self.use_utc and positions:
+            self._update_server_offset(positions[0].symbol)
+
         result = []
         for pos in positions:
             # magic number フィルタ
@@ -629,9 +670,12 @@ class MT5Handler:
                 return None
 
         # Determine timezone offset
-        if self.use_utc and self._server_offset_sec is None:
-            symbols = mt5.symbols_get()
-            if symbols and len(symbols) > 0:
+        if self.use_utc and not self._offset_is_fresh():
+            # Listing all symbols is slow, so prefer the one used before / 全シンボルの取得は遅いので、前に使ったものを優先する
+            symbols = None if self._offset_symbol else mt5.symbols_get()
+            if self._offset_symbol:
+                self._update_server_offset(self._offset_symbol)
+            elif symbols and len(symbols) > 0:
                 self._update_server_offset(symbols[0].name)
             else:
                 self._update_server_offset("XAUUSDz")
