@@ -12,6 +12,7 @@ import os
 import secrets
 import sys
 import json
+import re
 import urllib.parse
 from datetime import datetime, timezone
 import pandas as pd
@@ -78,6 +79,9 @@ def parse_datetime(val: str) -> int:
         # Try as a numeric timestamp first
         return int(float(val))
     except ValueError:
+        # "+" in a URL means a space, which would turn the offset +09:00 into the time 09:00 /
+        # URL の中の + は空白になる。+09:00 が 09:00 という時刻として読まれないように戻す
+        val = re.sub(r"(\d:\d\d(?:\.\d+)?) (\d\d:?\d\d)$", r"\1+\2", val)
         # Try as a datetime string using pandas for flexibility
         dt = pd.to_datetime(val)
         if dt.tzinfo is None:
@@ -87,6 +91,14 @@ def parse_datetime(val: str) -> int:
             # Convert to UTC if a timezone is provided
             dt = dt.tz_convert('UTC')
         return int(dt.timestamp())
+
+def query_datetime(val: str) -> datetime:
+    """Parse a date in a query, or answer 400 / 問い合わせの日時を読む（読めなければ 400 を返す）"""
+    try:
+        # Also fails for timestamps out of range, e.g. in milliseconds / ミリ秒の値など、範囲外の値もここで失敗する
+        return datetime.fromtimestamp(parse_datetime(val), tz=timezone.utc)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Invalid date format: {e}")
 
 class Rate(BaseModel):
     time: int
@@ -241,14 +253,8 @@ def get_rates_range(
     start: str = Query(..., description="Start timestamp or datetime string (UTC)"),
     end: str = Query(..., description="End timestamp or datetime string (UTC)")
 ):
-    try:
-        start_ts = parse_datetime(start)
-        end_ts = parse_datetime(end)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Invalid date format: {e}")
-
-    date_from = datetime.fromtimestamp(start_ts, tz=timezone.utc)
-    date_to = datetime.fromtimestamp(end_ts, tz=timezone.utc)
+    date_from = query_datetime(start)
+    date_to = query_datetime(end)
     rates = mt5_handler.get_rates_range(symbol, timeframe, date_from, date_to)
     if rates is None:
         raise HTTPException(status_code=500, detail=f"Failed to get rates range for {symbol}")
@@ -280,12 +286,7 @@ def get_ticks_from(
     
     秒スキャルピングの強化学習訓練データなどに使用。
     """
-    try:
-        start_ts = parse_datetime(start)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Invalid date format: {e}")
-    
-    date_from = datetime.fromtimestamp(start_ts, tz=timezone.utc)
+    date_from = query_datetime(start)
     ticks = mt5_handler.get_ticks_from(symbol, date_from, count, flags)
     if ticks is None:
         raise HTTPException(status_code=500, detail=f"Failed to get ticks from {symbol}")
@@ -304,14 +305,8 @@ def get_ticks_range(
     秒スキャルピングの強化学習訓練データなどに使用。
     注意: 大量のティックデータを取得する場合は時間がかかる可能性があります。
     """
-    try:
-        start_ts = parse_datetime(start)
-        end_ts = parse_datetime(end)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Invalid date format: {e}")
-    
-    date_from = datetime.fromtimestamp(start_ts, tz=timezone.utc)
-    date_to = datetime.fromtimestamp(end_ts, tz=timezone.utc)
+    date_from = query_datetime(start)
+    date_to = query_datetime(end)
     ticks = mt5_handler.get_ticks_range(symbol, date_from, date_to, flags)
     if ticks is None:
         raise HTTPException(status_code=500, detail=f"Failed to get ticks range for {symbol}")
@@ -344,18 +339,12 @@ def get_positions(
 @app.get("/history/deals", response_model=List[Deal])
 def get_history_deals(
     position: Optional[int] = Query(None, description="Position ID to filter deals by"),
-    ticket: Optional[int] = Query(None, description="Deal ticket to filter by"),
+    ticket: Optional[int] = Query(None, description="Order ticket to filter deals by"),
     start: Optional[str] = Query(None, description="Start timestamp or datetime string (UTC)"),
     end: Optional[str] = Query(None, description="End timestamp or datetime string (UTC)"),
 ):
-    try:
-        date_from = parse_datetime(start) if start else None
-        date_to = parse_datetime(end) if end else None
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Invalid date format: {e}")
-
-    dt_from = datetime.fromtimestamp(date_from, tz=timezone.utc) if date_from else None
-    dt_to = datetime.fromtimestamp(date_to, tz=timezone.utc) if date_to else None
+    dt_from = query_datetime(start) if start else None
+    dt_to = query_datetime(end) if end else None
 
     deals = mt5_handler.get_history_deals(
         position=position,
@@ -555,7 +544,7 @@ def main():
     # History deals command
     history_deals_p = client_subs.add_parser("history_deals", help="Get historical deals (completed transactions)")
     history_deals_p.add_argument("--position", type=int, help="Filter by Position ID")
-    history_deals_p.add_argument("--ticket", type=int, help="Filter by Deal Ticket ID")
+    history_deals_p.add_argument("--ticket", type=int, help="Filter by the ticket of the order")
     history_deals_p.add_argument("--start", type=str, help="Start timestamp or datetime string (UTC)")
     history_deals_p.add_argument("--end", type=str, help="End timestamp or datetime string (UTC)")
 

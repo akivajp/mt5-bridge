@@ -245,7 +245,7 @@ class BridgeClient:
 
         Args:
             position: ポジションIDによるフィルタ
-            ticket: ディール（取引）チケット番号によるフィルタ
+            ticket: 注文のチケット番号によるフィルタ
             start: 開始タイムスタンプ (UTC)
             end: 終了タイムスタンプ (UTC)
 

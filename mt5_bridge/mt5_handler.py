@@ -663,7 +663,10 @@ class MT5Handler:
         date_to: Optional[datetime] = None,
     ) -> Optional[List[Dict]]:
         """
-        Get historical deals (completed transactions) with filters.
+        Get historical deals (completed transactions).
+
+        Only the first of `position`, `ticket` (of the order, not of the deal) and the period
+        is used / position、ticket（約定ではなく注文のチケット）、期間のうち、最初に指定のあるものだけを使う
         """
         if not self.connected:
             if not self.initialize():
@@ -684,18 +687,17 @@ class MT5Handler:
             deals = mt5.history_deals_get(position=position)
         elif ticket is not None:
             deals = mt5.history_deals_get(ticket=ticket)
-        elif date_from is not None and date_to is not None:
-            offset = self._server_offset_sec or 0
-            server_from = datetime.fromtimestamp(date_from.timestamp() + offset, tz=timezone.utc)
-            server_to = datetime.fromtimestamp(date_to.timestamp() + offset, tz=timezone.utc)
-            deals = mt5.history_deals_get(server_from, server_to)
         else:
-            # Default to last 24 hours
-            import datetime as dt
             offset = self._server_offset_sec or 0
-            now_ts = datetime.now(timezone.utc).timestamp()
-            server_from = datetime.fromtimestamp(now_ts - 86400 + offset, tz=timezone.utc)
-            server_to = datetime.fromtimestamp(now_ts + offset, tz=timezone.utc)
+            # An open end means "until now" or "from the beginning"; without both, the last 24 hours /
+            # 片方だけの指定は「現在まで」「最初から」、両方とも無ければ直近24時間
+            to_ts = date_to.timestamp() if date_to is not None else datetime.now(timezone.utc).timestamp()
+            if date_from is not None:
+                from_ts = date_from.timestamp()
+            else:
+                from_ts = 0 if date_to is not None else to_ts - 86400
+            server_from = datetime.fromtimestamp(max(from_ts + offset, 0), tz=timezone.utc)
+            server_to = datetime.fromtimestamp(max(to_ts + offset, 0), tz=timezone.utc)
             deals = mt5.history_deals_get(server_from, server_to)
 
         if deals is None:
