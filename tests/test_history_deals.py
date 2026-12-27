@@ -1,3 +1,4 @@
+from importlib.metadata import version
 import pytest
 from unittest.mock import patch, MagicMock
 from typing import Generator
@@ -99,7 +100,7 @@ def test_api_version() -> None:
     assert response.status_code == 200
     data = response.json()
     assert "version" in data
-    assert data["version"] == "1.9.0" or data["version"] == "unknown"
+    assert data["version"] == version("mt5-bridge")
 
 
 def test_api_health() -> None:
@@ -115,7 +116,7 @@ def test_api_health() -> None:
     assert "status" in data
     assert data["status"] == "ok"
     assert "version" in data
-    assert data["version"] == "1.9.0" or data["version"] == "unknown"
+    assert data["version"] == version("mt5-bridge")
 
 
 @patch("httpx.get")
