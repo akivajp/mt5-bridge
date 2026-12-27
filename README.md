@@ -63,7 +63,7 @@ Without `--host`, the server listens on `127.0.0.1:8000` (this machine only), or
 Additional options:
 - `--mt5-path "C:\Path\To\terminal64.exe"`: proper initialization
 - `--api-key KEY`: Require this key from every client (default: the `MT5_BRIDGE_API_KEY` environment variable)
-- `--mt5-login ID --mt5-password PASSWORD --mt5-server NAME`: Use this account. Without the password or the server name, the ones saved in the terminal are used. If the login fails, all requests to the terminal fail, and no other account is used. Without `--mt5-login`, the account that is open in the terminal is used.
+- `--mt5-login ID --mt5-password PASSWORD --mt5-server NAME`: Use this account. Without the password, the one saved in the terminal is used; this needs the server name, unless the account is already open in the terminal. If the login fails, all requests to the terminal fail, and no other account is used. Without `--mt5-login`, the account that is open in the terminal is used.
   - Changed after 1.9.0: unless all three were given, they were ignored without a warning. To keep using the open account, remove them.
 - `--no-utc`: Disable Server Time -> UTC conversion
 - `--server-timezone ZONE`: Time zone of the trade server, for exact UTC times. See [Server time](#server-time)

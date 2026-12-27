@@ -532,7 +532,7 @@ def main():
     server_parser.add_argument("--mt5-path", default=None, help="Path to MT5 executable")
     server_parser.add_argument("--mt5-login", type=int, default=None, help="MT5 Login ID (default: the account that is open in the terminal)")
     server_parser.add_argument("--mt5-password", default=None, help="MT5 Password (default: the one saved in the terminal)")
-    server_parser.add_argument("--mt5-server", default=None, help="MT5 Server Name (default: the one saved in the terminal)")
+    server_parser.add_argument("--mt5-server", default=None, help="MT5 Server Name (needed to log in without a password, unless the account is already open)")
     server_parser.add_argument(
         "--api-key",
         default=os.getenv("MT5_BRIDGE_API_KEY"),
