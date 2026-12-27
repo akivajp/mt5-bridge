@@ -95,13 +95,17 @@ class MT5Handler:
         # 端末で開いている別の口座を黙って使うことはしない
         if self.login is not None and not self._uses_requested_account():
             credentials = {"login": self.login}
-            # Without them, the terminal uses the ones it has saved / 省くと、端末に保存されたものが使われる
+            # Without a password, the terminal uses the one it has saved, but only if the server is given: login()
+            # with the number alone fails with (-2, 'Terminal: Invalid params') /
+            # パスワードを省くと端末に保存されたものが使われるが、サーバー名は必要（番号だけでは -2 で失敗する）
             if self.password:
                 credentials["password"] = self.password
             if self.server:
                 credentials["server"] = self.server
             if not mt5.login(**credentials):
                 logger.error("failed to connect at account #%d, error code: %s", self.login, mt5.last_error())
+                if not self.server:
+                    logger.error("The account is not open in the terminal. Give its server name too (--mt5-server)")
                 self.connected = False
                 self._login_failed = True
                 self._login_retry_at = time.monotonic() + self._LOGIN_RETRY_SEC

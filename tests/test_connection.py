@@ -38,7 +38,9 @@ def test_without_the_package(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("given", [{}, {"server": "Broker"}, {"password": "pw"}, {"password": "pw", "server": "Broker"}])
-def test_requested_account_is_used_or_nothing(mt5: FakeMT5, given: dict[str, str]) -> None:
+def test_requested_account_is_used_or_nothing(
+    mt5: FakeMT5, given: dict[str, str], caplog: pytest.LogCaptureFixture
+) -> None:
     """パスワードやサーバー名が無くても、端末で開いている別の口座で黙って取引しない。"""
     handler = main.mt5_handler
     handler.login = 111
@@ -47,7 +49,9 @@ def test_requested_account_is_used_or_nothing(mt5: FakeMT5, given: dict[str, str
     assert handler.send_order("XAUUSD", "BUY", 0.1)[0] is None
     assert handler.check_connection() is False
     assert mt5.requests == []
-    # Missing values are left to the terminal / 無い値は渡さず、端末に保存されたものに任せる
+    # The terminal needs the server name to find a saved password / 保存されたパスワードを使うにもサーバー名が必要
+    assert ("--mt5-server" in caplog.text) is ("server" not in given)
+    # Missing values are not passed / 無い値は渡さない
     assert mt5.login_args == {"login": 111, **given}
     mt5.login_ok, handler._login_retry_at = True, 0.0
     assert handler.send_order("XAUUSD", "BUY", 0.1) == (77, None)
