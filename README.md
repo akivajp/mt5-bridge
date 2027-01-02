@@ -55,7 +55,7 @@ uv run mt5-bridge server --port 8001
 
 Without `--host`, the server listens on `127.0.0.1:8000` (this machine only), or on all network interfaces (`0.0.0.0:8000`) if an API key is set.
 
-> **Changed after 1.9.0**: The server used to listen on all network interfaces even without a key. If clients on other machines or in WSL can no longer connect, set an API key. `--host 0.0.0.0` restores the old behavior, but then anyone who can reach the port can read your account and place orders. See [Security](#security).
+> **Changed in 1.10.0**: The server used to listen on all network interfaces even without a key. If clients on other machines or in WSL can no longer connect, set an API key. `--host 0.0.0.0` restores the old behavior, but then anyone who can reach the port can read your account and place orders. See [Security](#security).
 
 > **Note**: If you are using WSL, please checkout this repository on the **Windows file system** (e.g., `C:\Work\mt5-bridge`) and run the command from PowerShell/Command Prompt. Running Windows Python directly against a directory inside WSL (UNC path like `\\wsl.localhost\Ubuntu\...`) often causes `DLL load failed` errors with libraries like NumPy.
 
@@ -64,7 +64,7 @@ Additional options:
 - `--mt5-path "C:\Path\To\terminal64.exe"`: proper initialization
 - `--api-key KEY`: Require this key from every client (default: the `MT5_BRIDGE_API_KEY` environment variable)
 - `--mt5-login ID --mt5-password PASSWORD --mt5-server NAME`: Use this account. Without the password, the one saved in the terminal is used; this needs the server name, unless the account is already open in the terminal. If the login fails, all requests to the terminal fail, and no other account is used. Without `--mt5-login`, the account that is open in the terminal is used.
-  - Changed after 1.9.0: unless all three were given, they were ignored without a warning. To keep using the open account, remove them.
+  - Changed in 1.10.0: unless all three were given, they were ignored without a warning. To keep using the open account, remove them.
 - `--no-utc`: Disable Server Time -> UTC conversion
 - `--server-timezone ZONE`: Time zone of the trade server, for exact UTC times. See [Server time](#server-time)
 
@@ -159,7 +159,7 @@ Notes:
   - `409`: the position is already being closed
   - `503`: no connection to the terminal. No trade was sent
   - `500`: anything else, including refusals such as "market closed", and trades whose result is unknown
-  - Changed after 1.9.0: all of these used to be `500`, except for `422` and unreadable dates.
+  - Changed in 1.10.0: all of these used to be `500`, except for `422` and unreadable dates.
 
 ### Server time
 
@@ -178,7 +178,7 @@ MetaTrader 5 returns times in the local time of the trade server, and does not s
 
 The two changing kinds differ only for a few weeks in March, and from late October to early November. With a wrong value, times are wrong without a warning.
 
-> **Changed after 1.9.0**: While the offset was unknown, server time or times off by hours were returned as UTC. `--no-utc` returns server time for all requests, as before.
+> **Changed in 1.10.0**: While the offset was unknown, server time or times off by hours were returned as UTC. `--no-utc` returns server time for all requests, as before.
 
 ### Historical Tick Data (v1.5.0+)
 
@@ -214,7 +214,7 @@ The API can trade with your account, so limit who can reach it.
 ## MCP (Copilot CLI) Integration
 - Purpose: expose the MT5 Bridge API to Copilot CLI (MCP).
 - Run MCP server:
-  - `python mt5_bridge/mcp_server.py --api-base http://localhost:8000`
+  - `python -m mt5_bridge.mcp_server --api-base http://localhost:8000` (from source, put `uv run` in front)
 - If the bridge requires an API key, set `MT5_BRIDGE_API_KEY` for the MCP server as well.
 - With `--http`, the MCP server listens on `127.0.0.1:8001` (on all network interfaces up to 1.9.0). It has no authentication of its own: with `--host 0.0.0.0`, anyone who can reach the port can trade.
 

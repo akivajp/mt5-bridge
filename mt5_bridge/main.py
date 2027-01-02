@@ -350,9 +350,7 @@ def get_ticks_from(
     flags: str = Query("ALL", description="Tick type: ALL, INFO (bid/ask changes), TRADE (last/volume changes)")
 ):
     """
-    指定日時から過去ティックデータを取得する。
-    
-    秒スキャルピングの強化学習訓練データなどに使用。
+    Get up to `count` historical ticks from a date / 指定日時から、指定した件数までの過去ティックを取得する
     """
     check_tick_flags(flags)
     date_from = query_datetime(start)
@@ -371,10 +369,9 @@ def get_ticks_range(
     flags: str = Query("ALL", description="Tick type: ALL, INFO (bid/ask changes), TRADE (last/volume changes)")
 ):
     """
-    指定日時範囲の過去ティックデータを取得する。
-    
-    秒スキャルピングの強化学習訓練データなどに使用。
-    注意: 大量のティックデータを取得する場合は時間がかかる可能性があります。
+    Get the historical ticks between two dates / 指定した期間の過去ティックを取得する
+
+    A long range may take a while / 期間が長いと時間がかかることがある
     """
     date_from = query_datetime(start)
     date_to = query_datetime(end)

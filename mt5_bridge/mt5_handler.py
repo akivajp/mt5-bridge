@@ -1003,13 +1003,13 @@ class MT5Handler:
 
         if not self.connected:
             if not self.initialize():
-                message = "MT5 に接続できませんでした"
+                message = "Could not connect to MT5"
                 return None, message
                 
         # Get current price for filling request
         tick = self._read_tick(symbol)
         if tick is None:
-            message = f"{symbol} のティック情報を取得できません"
+            message = f"Could not get a quote for {symbol}"
             logger.error(message)
             return None, message
             
@@ -1068,7 +1068,7 @@ class MT5Handler:
                 )
                 logger.warning("Order %s: %s", result.order, warning)
                 return result.order, warning
-            last_error = f"filling={filling_label} {result.retcode} で失敗: {result.comment}"
+            last_error = f"Failed with filling={filling_label} ({result.retcode} {result.comment})"
             logger.warning("Order send failed: %s", last_error)
             if int(result.retcode) in self._INVALID_VALUE_RETCODES:
                 self._failure.status = 400
@@ -1078,7 +1078,7 @@ class MT5Handler:
             if int(result.retcode) == int(invalid_fill_retcode) or "filling" in str(result.comment).lower():
                 continue
             break
-        message = last_error or "すべての filling モードで発注に失敗しました"
+        message = last_error or "The order failed with every filling mode"
         return None, message
 
     def close_position(self, ticket: int) -> tuple[bool, str]:
@@ -1177,7 +1177,7 @@ class MT5Handler:
                 )
                 logger.warning("Position %s: %s", ticket, last_error)
                 break
-            last_error = f"filling={filling_label} {result.retcode} で失敗: {result.comment}"
+            last_error = f"Failed with filling={filling_label} ({result.retcode} {result.comment})"
             logger.warning("Close position failed: %s", last_error)
 
             # filling 起因の失敗（Unsupported/Invalid filling）のときだけ次の filling を試す。

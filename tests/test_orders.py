@@ -64,6 +64,11 @@ def test_order_retries_only_filling_errors(mt5: FakeMT5) -> None:
     assert len(mt5.requests) == 1
 
 
+def test_order_failure_is_reported_in_english(mt5: FakeMT5) -> None:
+    mt5.results = [mt5.result(10016, "Invalid stops")]
+    assert order().json()["detail"] == "Failed with filling=default (10016 Invalid stops)"
+
+
 def test_close_is_not_resent_without_an_answer(mt5: FakeMT5) -> None:
     """結果が不明な決済を送り直すと、ネッティング口座では反対のポジションが建つ。"""
     mt5.positions = (mt5.position(),)

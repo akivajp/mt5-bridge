@@ -160,7 +160,7 @@ if __name__ == "__main__":
 
     # Parse CLI args so operator can set API base URL and MCP listen address /
     # APIベースURLとMCP待受アドレスをCLI引数で設定
-    parser = argparse.ArgumentParser(description="Run MT5 Bridge MCP over HTTP")
+    parser = argparse.ArgumentParser(description="Run the MT5 Bridge MCP server (stdio by default, HTTP with --http)")
     parser.add_argument("--http", action="store_true", help="Run MCP over HTTP (default: stdio)")
     parser.add_argument("--api-base", default=BASE_URL, help="MT5 Bridge API base URL (default: env MT5_BRIDGE_BASE_URL or http://localhost:8000)")
     parser.add_argument("--host", default="127.0.0.1", help="MCP listen host (default: 127.0.0.1)")
